@@ -2,10 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Literal
+from typing import ParamSpec
+
+import polars as pl
 
 from pytred._types import check_polars_join_keys as check_polars_join_keys
 from pytred._types import validate_polars_join
 from pytred.decorators.polars import polars_table
+
+
+P = ParamSpec("P")
 
 
 def table(
@@ -14,7 +20,7 @@ def table(
     *keys: str,
     join: str | None = None,
     is_validate_unique: bool = False,
-) -> Callable:
+) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
     """Create a table decorator for the selected backend.
 
     Use `polars_table` for Polars pipelines unless a backend argument is needed.

@@ -109,6 +109,12 @@ or was skipped. An `Input` declaration still requires that table on every run.
 For a dependency that may be absent, leave it undeclared and supply it as an
 additional named DataFrame only when available.
 
+To require a computed table, use `hub.get("totals", allow_skipped=False)`.
+This returns a `DataNode` or raises `TableNotFoundError` if the step was skipped.
+An empty DataFrame is still a computed table. The default `allow_skipped=True`
+returns an `EmptyDataNode` for skipped steps; an unregistered name raises
+`KeyError` in either mode.
+
 ## Extend a pipeline
 
 Subclass a single existing hub to append tables. Give each new table a fresh

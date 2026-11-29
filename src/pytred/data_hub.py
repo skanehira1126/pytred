@@ -7,9 +7,11 @@ import inspect
 from logging import getLogger
 from typing import Annotated
 from typing import ClassVar
+from typing import Literal
 from typing import get_args
 from typing import get_origin
 from typing import get_type_hints
+from typing import overload
 
 import polars as pl
 
@@ -603,13 +605,26 @@ class DataHub:
         """
         return df
 
-    def get(self, table_name: str) -> DataNode | EmptyDataNode:
+    @overload
+    def get(self, table_name: str, *, allow_skipped: Literal[False]) -> DataNode: ...
+
+    @overload
+    def get(
+        self, table_name: str, *, allow_skipped: Literal[True] = True
+    ) -> DataNode | EmptyDataNode: ...
+
+    @overload
+    def get(self, table_name: str, *, allow_skipped: bool) -> DataNode | EmptyDataNode: ...
+
+    def get(self, table_name: str, *, allow_skipped: bool = True) -> DataNode | EmptyDataNode:
         """Look up an input or intermediate table from the current run by name.
 
         Parameters
         ----------
         table_name : str
             Input name or decorated processing method name.
+        allow_skipped : bool, default True
+            Return a placeholder for a skipped step. Set False to require a DataNode.
 
         Returns
         -------
@@ -621,13 +636,18 @@ class DataHub:
         KeyError
             The name is not registered in this run, including before the first
             execution.
+        TableNotFoundError
+            The table was skipped and allow_skipped is False.
         """
         try:
-            return self.tables[table_name]
+            node = self.tables[table_name]
         except KeyError as err:
             raise KeyError(
                 f"table '{table_name}' is not found: Current table list {self.tables.keys()}."
             ) from err
+        if not allow_skipped and isinstance(node, EmptyDataNode):
+            raise TableNotFoundError(f"table '{table_name}' was skipped.")
+        return node
 
     def _repr_html_(self):
         """Display a self-contained graph snapshot without running the pipeline."""

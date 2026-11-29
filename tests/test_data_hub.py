@@ -196,6 +196,7 @@ def test_optional_chain_distinguishes_missing_input_from_empty_frame_across_runs
     hub = MetadataHub()
     assert_frame_equal(hub.execute(rows=root, source=source), source)
     assert hub.get("prepared").metadata is None
+    assert hub.get("result", allow_skipped=False) is hub.get("result")
     assert hub.get("result").metadata is metadata
 
     assert_frame_equal(hub.execute(rows=root), root)
@@ -205,13 +206,19 @@ def test_optional_chain_distinguishes_missing_input_from_empty_frame_across_runs
     assert isinstance(skipped, EmptyDataNode)
     assert (skipped.name, skipped.keys, skipped.join) == ("result", ("id",), "left")
     assert skipped.is_optional and skipped.metadata is metadata
+    assert hub.get("result", allow_skipped=True) is skipped
+    with pytest.raises(TableNotFoundError, match="result.*skipped"):
+        hub.get("result", allow_skipped=False)
+    for allow_skipped in (True, False):
+        with pytest.raises(KeyError, match="unknown"):
+            hub.get("unknown", allow_skipped=allow_skipped)
 
     empty = source.head(0)
     assert_frame_equal(
         hub.execute(rows=root, source=empty),
         pl.DataFrame({"id": [1], "value": [None]}, schema=source.schema),
     )
-    assert_frame_equal(hub.get("result").table, empty)
+    assert_frame_equal(hub.get("result", allow_skipped=False).table, empty)
 
 
 def test_required_method_with_missing_dependency_stops_execution():
