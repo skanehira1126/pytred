@@ -13,3 +13,8 @@
 | `collect_dataflow_elements`、`visualize_datahub`、`render_datahub_html`、`DataflowView` | 表示しても処理は走らない。入力・前処理・結合の接続先が正しく、各表示は作成時点の状態を保つ。入力名や関数ソースに含まれる HTML はデータとして保持する。 | [グラフとノートブック表示](helpers/test_visualize.py) |
 
 実行順のソートやデコレータの登録などの内部処理は、依存するステップの戻り値や表示される接続を通して検査する。ノートブックの自動テストは IPython が出力する HTML までを対象とする。[ブラウザーでの確認範囲](../docs/development/visualization.md#verify)
+
+`tests/typing/check_api.py` はデコレータの引数・戻り値の型保持と、
+`get(..., allow_skipped=...)` の戻り型を検査する。`tox -e mypy` と
+`tox -e check-all` で実行し、`--warn-unused-ignores` により不正な呼び出しが
+検出されなくなる回帰も確認する。
