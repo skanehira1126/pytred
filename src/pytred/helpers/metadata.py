@@ -40,16 +40,18 @@ def get_datahub_metadata(hub_class: type[DataHub]) -> dict:
 
     Source locations contain an absolute file path and a one-based starting line
     (including decorators), or None when no source file can be inspected. Input
-    locations point to annotations in the declaring class; inferred inputs
-    have no declaration and therefore no source location.
+    locations point to fields or fixed table getters in the declaring class.
+    Inferred inputs have no declaration and therefore no source location.
     """
     if not isinstance(hub_class, type) or not issubclass(hub_class, DataHub):
         raise TypeError("The target must be a DataHub subclass")
 
     datahub_name = f"{hub_class.__module__}:{hub_class.__qualname__}"
     hub_source = _source_location(hub_class)
-    input_sources = {}
-    remaining = set(hub_class.input_tables)
+    input_sources = {
+        name: _source_location(getter) for name, getter in hub_class._fixed_tables.items()
+    }
+    remaining = hub_class.input_tables.keys() - input_sources.keys()
     for owner in hub_class.__mro__:
         declared = remaining.intersection(inspect.get_annotations(owner))
         if declared:

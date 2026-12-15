@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from dataclasses import replace
@@ -20,6 +21,8 @@ from pytred._types import Root
 from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
+from pytred.decorators.fixed import cached_fixed_table
+from pytred.decorators.fixed import fixed_table
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
@@ -48,13 +51,14 @@ class DataHub:
 
     Define a pipeline by subclassing DataHub or an existing hub. Mark one required input
     with ``Annotated[pl.DataFrame, Root(...)]`` to select the base for joins.
-    Mark other required inputs with ``Input(...)``. Each decorated method receives
+    Mark other required inputs with ``Input(...)``. Each processing method receives
     tables by parameter name and runs in the order set by its ``@polars_table``
     decorator. The class keyword ``metadata`` describes the final output.
 
-    Create the hub without data, then pass the inputs for each run to
-    ``execute()``. A parent pipeline can pass an intermediate DataFrame as
-    the named root of a child hub. Raw-input validators run before input
+    Pass inputs declared as fields to ``execute()``. A ``@fixed_table`` or
+    ``@cached_fixed_table`` method supplies its own input using the same
+    annotation on its return type. A parent pipeline can pass an intermediate
+    DataFrame as the named root of a child hub. Raw-input validators run before input
     preparation. Table methods receive the prepared DataFrames.
 
     Examples
@@ -83,9 +87,12 @@ class DataHub:
 
     metadata: ClassVar[TableMetadata | None] = None
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
+    _fixed_tables: ClassVar[dict[str, Callable[..., pl.DataFrame]]] = {}
+    tables: dict[str, DataNode | EmptyDataNode]
+    table_order: TableExecutionOrders
 
-    def __init__(self):
-        self.tables: dict[str, DataNode | EmptyDataNode] = {}
+    def __init__(self) -> None:
+        self.tables = {}
         self.table_order = self.registered_tables_order.copy()
 
     def __init_subclass__(
@@ -96,42 +103,26 @@ class DataHub:
     ):
         """Collect this pipeline's input declarations and decorated table methods.
 
-        Raises TypeError for multiple DataHub parents and ValueError
+        Raises TypeError for multiple DataHub parents or an invalid fixed
+        table return annotation. Raises ValueError
         for multiple input markers on one field, multiple root fields,
         input names conflicting with processing methods, or multiple prepare
         hooks targeting one input.
         """
         super().__init_subclass__(**kwargs)
+        cls._fixed_tables = {
+            name: inspect.unwrap(member.func)
+            for name, member in inspect.getmembers_static(cls)
+            if isinstance(member, (fixed_table, cached_fixed_table))
+        }
+        if conflicts := cls._fixed_tables.keys() & vars(DataHub).keys():
+            raise ValueError(f"Fixed tables conflict with DataHub attributes: {sorted(conflicts)}")
+
         parent = cls._validate_table_inheritance()
         if not isinstance(metadata, _Unset):
             cls.metadata = metadata
 
-        hints = get_type_hints(cls, include_extras=True)
-
-        definitions: dict[str, InputDefinition] = {}
-        root_name: str | None = None
-        for name, annotation in hints.items():
-            if get_origin(annotation) is not Annotated:
-                continue
-
-            dtype, *extras = get_args(annotation)
-            markers = [extra for extra in extras if isinstance(extra, Input)]
-            if len(markers) >= 2:
-                raise ValueError(
-                    f"{cls.__name__}.{name} has multiple input markers. "
-                    "Use a single Input or Root marker."
-                )
-            for extra in markers:
-                if isinstance(extra, Root):
-                    if root_name is not None:
-                        raise ValueError(
-                            f"{cls.__name__} has two Root fields ('{root_name}' and '{name}'). "
-                            "Only one field can be marked as Root."
-                        )
-                    root_name = name
-                definitions[name] = {"dtype": dtype, "marker": extra}
-
-        cls.input_tables = definitions
+        cls.input_tables = cls._collect_inputs()
 
         cls.table_join_info = {}
         cls.table_join_keys = {}
@@ -161,6 +152,42 @@ class DataHub:
         cls.validate_functions = validate_functions
 
     @classmethod
+    def _collect_inputs(cls) -> dict[str, InputDefinition]:
+        hints = get_type_hints(cls, include_extras=True)
+        for name, getter in cls._fixed_tables.items():
+            if name in hints:
+                raise ValueError(f"{cls.__name__}.{name} is both a field and a fixed table.")
+            # Postponed annotations may refer to metadata in the declaring class.
+            owner = next(base for base in cls.__mro__ if name in vars(base))
+            annotations = get_type_hints(getter, localns=dict(vars(owner)), include_extras=True)
+            hints[name] = annotations.get("return")
+
+        definitions: dict[str, InputDefinition] = {}
+        for name, annotation in hints.items():
+            if get_origin(annotation) is not Annotated:
+                continue
+            dtype, *extras = get_args(annotation)
+            markers = [extra for extra in extras if isinstance(extra, Input)]
+            if len(markers) > 1:
+                raise ValueError(
+                    f"{cls.__name__}.{name} has multiple input markers. "
+                    "Use a single Input or Root marker."
+                )
+            if markers:
+                definitions[name] = {"dtype": dtype, "marker": markers[0]}
+
+        for name in cls._fixed_tables:
+            if name not in definitions or definitions[name]["dtype"] is not pl.DataFrame:
+                raise TypeError(
+                    f"{cls.__name__}.{name} must return Annotated[pl.DataFrame, Root(...)] "
+                    "or Annotated[pl.DataFrame, Input(...)]."
+                )
+        roots = [name for name, item in definitions.items() if isinstance(item["marker"], Root)]
+        if len(roots) > 1:
+            raise ValueError(f"{cls.__name__} can have only one Root. Found {roots}.")
+        return definitions
+
+    @classmethod
     def _validate_table_inheritance(cls) -> type[DataHub]:
         parents = [base for base in cls.__bases__ if issubclass(base, DataHub)]
         if len(parents) != 1:
@@ -168,6 +195,7 @@ class DataHub:
         parent = parents[0]
         inherited_methods = (
             *parent.registered_tables_order,
+            *parent._fixed_tables,
             *getattr(parent, "validate_functions", ()),
             *getattr(parent, "prepare_functions", {}).values(),
         )
@@ -195,7 +223,7 @@ class DataHub:
         """Return positional DataNodes in order, preserving their join settings.
 
         Raises TypeError for a non-node argument or ValueError for an unsupported
-        join or a node named after the root, which must be a keyword DataFrame.
+        join or a node named after the root.
         """
         input_data_node = []
         for data_node in tables:
@@ -207,9 +235,7 @@ class DataHub:
 
         for node in input_data_node:
             if node.name == self.get_root_table_name():
-                raise ValueError(
-                    f"Pass the root table '{node.name}' as a named DataFrame argument."
-                )
+                raise ValueError(f"Cannot pass the root table '{node.name}' as a DataNode.")
         return input_data_node
 
     @staticmethod
@@ -347,8 +373,8 @@ class DataHub:
         filter : pl.Expr, optional
             Filter applied after all joins and post_step().
         **named_tables : pl.DataFrame
-            Supply the root by its declared name. All declared inputs are required
-            on every run. Additional named DataFrames can supply dependencies.
+            Supply every input declared as a field, including a non-fixed root.
+            Omit fixed tables. Additional named DataFrames can supply dependencies.
 
         Returns
         -------
@@ -362,7 +388,9 @@ class DataHub:
             A positional input is not a DataNode or a named input is not a DataFrame.
         ValueError
             A declared input is missing, an input name is supplied more than
-            once, or a positional DataNode has the root's name.
+            once (including a fixed table), or a positional DataNode has the root's name.
+        InvalidReturnValueError
+            A fixed table getter did not return a Polars DataFrame.
         TableNotFoundError
             A required processing method depends on unregistered or skipped tables.
 
@@ -378,22 +406,20 @@ class DataHub:
         self.tables = {}
         self.table_order = {}
 
-        # parse additional tables
-        input_tables: list[DataNode] = []
-        # tables of positional arguments
-        if len(tables) >= 1:
-            data_nodes = self.validate_tables_is_node(*tables)
-            input_tables += data_nodes
-
-        # tables of keyword arguments
-        if len(named_tables) >= 1:
-            input_tables += self.parse_tables_to_node(**named_tables)
-
+        input_tables = self.validate_tables_is_node(*tables)
+        input_tables.extend(self.parse_tables_to_node(**named_tables))
         provided_names = {node.name for node in input_tables}
-        missing_names = set(self.input_tables) - provided_names
+        if conflicts := provided_names & self._fixed_tables.keys():
+            names = ", ".join(sorted(conflicts))
+            raise ValueError(f"Cannot supply fixed tables to execute(): {names}")
+        missing_names = self.input_tables.keys() - provided_names - self._fixed_tables.keys()
         if missing_names:
             names = ", ".join(sorted(missing_names))
             raise ValueError(f"Missing required input tables: {names}")
+
+        if self._fixed_tables:
+            fixed = {name: getattr(self, name) for name in self._fixed_tables}
+            input_tables.extend(self.parse_tables_to_node(**fixed))
 
         # User defined tables
         self.table_order.update(self.registered_tables_order)

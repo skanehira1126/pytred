@@ -18,7 +18,7 @@ declared in the subclass in numeric `order`.
 
 A non-DataFrame return raises `InvalidReturnValueError`, missing key columns
 raise `ValueError`, and duplicate keys raise `DuplicatedError` when uniqueness
-validation is enabled. Required `Root`/`Input` declarations must still be
+validation is enabled. Required `Root`/`Input` fields must still be
 supplied even if used only by an optional method. For an optional runtime
 lookup, leave it undeclared and supply it when available.
 
@@ -27,6 +27,37 @@ lookup, leave it undeclared and supply it when available.
 `table(engine="polars", order=..., ...)` from `pytred.decorators`: it defaults
 `is_validate_unique` to **False** and does not expose `is_optional` or `metadata`.
 Use `polars_table` for the full set of options.
+
+## Fixed tables
+
+When the installed `pytred.decorators` exposes `fixed_table` and
+`cached_fixed_table`, use a getter to supply a root or lookup table.
+Use `@fixed_table` to load on each run or `@cached_fixed_table` to reuse the
+raw DataFrame within one hub instance.
+
+```python
+from typing import Annotated
+
+import polars as pl
+
+from pytred import DataHub
+from pytred._types import Root
+from pytred.decorators import cached_fixed_table
+
+
+class Codes(DataHub):
+    @cached_fixed_table
+    def master(self) -> Annotated[pl.DataFrame, Root(metadata=None)]:
+        return pl.DataFrame({"code": ["A", "B"]})
+
+
+hub = Codes()
+output = hub.execute()
+```
+
+Use `Input(metadata=...)` for a non-root lookup. The getter takes only
+`self`. Omit its name from `execute()` and use it as a parameter of hooks
+and processing methods. Validation and preparation still run on every call.
 
 ## Validate and prepare inputs
 

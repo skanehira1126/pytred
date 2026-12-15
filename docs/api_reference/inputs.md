@@ -1,9 +1,11 @@
 # Input declarations
 
-Import `Root` and `Input` from `pytred._types` and use them in `Annotated` fields
-on a subclass of `DataHub`. Declare one root and supply every declared
-input on each call to `execute()`.
-Input names must differ from decorated processing method names; a collision
+Import `Root` and `Input` from `pytred._types`. Declare exactly one root across
+the fields and [fixed table getters](../guides/pipelines.md#use-a-fixed-table)
+of a `DataHub` subclass. Pass the fields on each call to `execute()`. Fixed
+tables supply their own inputs and cannot also be declared as fields.
+Input names must differ from decorated processing method names. Fixed table
+getters must also avoid `DataHub` attributes such as `root_df`. A collision
 raises `ValueError` when the class is defined.
 
 ```python
@@ -37,7 +39,7 @@ it does not validate DataFrame contents. Use `validate_raw_inputs` for runtime
 checks and `prepare_input` for input transformations; see [decorators](decorators.md).
 
 A positional `DataNode` can supply a declared non-root input while retaining
-its own metadata and join settings. Supply the root as a keyword DataFrame.
+its own metadata and join settings. Supply a root declared as a field by keyword.
 Undeclared named DataFrames can also be supplied as dependencies. Leave a name
 undeclared if it should be absent on some runs; `Input` always makes it required,
 even when only an optional processing method uses it.

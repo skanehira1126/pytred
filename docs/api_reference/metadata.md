@@ -57,7 +57,7 @@ which can differ from the class declaration.
 
 In pytred 1.1+, each hub and table entry also includes `source`, with an absolute
 `file` path and a one-based starting `line` (including decorators). Declared
-inputs point to annotations in the class that declares them. Inferred inputs and
+inputs point to fields or fixed table getters in the declaring class. Inferred inputs and
 definitions without retrievable source files use `source: null`.
 
 Use `pytred metadata module:DataHubSubclass --compact` for a text outline with
