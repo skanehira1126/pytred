@@ -28,9 +28,9 @@ def validate_polars_join(join: str | None) -> PolarsJoinMethod | None:
 
 
 class Input(BaseModel):
-    """Mark a required DataHub input in an Annotated field or fixed table return type.
+    """Mark a required DataHub input in an Annotated field.
 
-    The field or getter name identifies the input table. Supply
+    The field name identifies the input table. Supply
     metadata=None to declare the input without descriptive metadata.
     """
 
@@ -41,7 +41,7 @@ class Input(BaseModel):
 class Root(Input):
     """Mark the DataFrame that provides the starting rows and columns for joins.
 
-    Supply this input by keyword to execute() or declare it on a fixed table getter.
+    Supply this field by keyword to execute() or use a fixed table to provide it.
     """
 
 

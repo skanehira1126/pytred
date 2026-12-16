@@ -34,17 +34,10 @@ def _checked_getter(func: Callable[[_Hub], pl.DataFrame]) -> Callable[[_Hub], pl
     return get
 
 
-class fixed_table(property):
-    """Supply a fresh input each time the hub runs.
-
-    Decorate a method taking only self. Annotate its return with
-    ``Annotated[pl.DataFrame, Root(...)]`` or ``Annotated[pl.DataFrame, Input(...)]``.
-    The method name is the input name. Direct attribute access also calls the getter.
-    """
-
-    def __init__(self, func: Callable[[_Hub], pl.DataFrame]) -> None:
-        self.func = _checked_getter(func)
-        super().__init__(self.func)
+class _FixedTable(property):
+    def __init__(self, target: str, func: Callable[[_Hub], pl.DataFrame]) -> None:
+        self.target = target
+        super().__init__(_checked_getter(func))
 
     @overload
     def __get__(self, instance: None, owner: type, /) -> Self: ...
@@ -56,13 +49,64 @@ class fixed_table(property):
         return super().__get__(instance, owner)
 
 
-class cached_fixed_table(cached_property[pl.DataFrame]):
-    """Supply a fixed input once per hub instance.
+class _CachedFixedTable(cached_property[pl.DataFrame]):
+    def __init__(self, target: str, func: Callable[[_Hub], pl.DataFrame]) -> None:
+        self.target = target
+        super().__init__(_checked_getter(func))
 
-    Use the same return annotation as ``fixed_table``. The first successful
+
+def _validate_target(table_name: str) -> None:
+    if not isinstance(table_name, str) or not table_name:
+        raise TypeError("Specify the name of a declared Root or Input field.")
+
+
+def fixed_table(table_name: str) -> Callable[[Callable[[_Hub], pl.DataFrame]], _FixedTable]:
+    """Supply a fresh DataFrame for a declared input on each run.
+
+    Pass the name of a field declared with ``Root`` or ``Input``. Decorate
+    a method taking only self. Each input can have one fixed table getter.
+    Direct access to the decorated property also calls the getter.
+    """
+    _validate_target(table_name)
+    return lambda func: _FixedTable(table_name, func)
+
+
+def cached_fixed_table(
+    table_name: str,
+) -> Callable[[Callable[[_Hub], pl.DataFrame]], _CachedFixedTable]:
+    """Supply a declared input once per hub instance.
+
+    Pass the field name as for ``fixed_table``. The first successful
     access caches the raw DataFrame. Validators and prepare hooks still run
     on each execution. Treat the cached frame as read-only.
     """
+    _validate_target(table_name)
+    return lambda func: _CachedFixedTable(table_name, func)
 
-    def __init__(self, func: Callable[[_Hub], pl.DataFrame]) -> None:
-        super().__init__(_checked_getter(func))
+
+class FixedTableNamespace(dict[str, object]):
+    """Catch overwritten getters before Python discards the first definition."""
+
+    def __setitem__(self, name: str, value: object) -> None:
+        if name in self:
+            for member in (self[name], value):
+                if isinstance(member, (_FixedTable, _CachedFixedTable)):
+                    raise ValueError(
+                        f"Duplicate getter {name!r} for fixed table {member.target!r}."
+                    )
+        super().__setitem__(name, value)
+
+
+def collect_fixed_tables(hub: type) -> dict[str, str]:
+    """Map input names to getter names without loading any tables."""
+    getters: dict[str, str] = {}
+    for name, member in inspect.getmembers_static(hub):
+        if not isinstance(member, (_FixedTable, _CachedFixedTable)):
+            continue
+        if member.target in getters:
+            raise ValueError(
+                f"{hub.__name__} defines two fixed tables for {member.target!r}: "
+                f"{getters[member.target]} and {name}."
+            )
+        getters[member.target] = name
+    return getters

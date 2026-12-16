@@ -3,8 +3,8 @@
 ## A required input is missing
 
 Compare the names passed to `execute()` with the `Root` and `Input` fields.
-All fields are required on every call, even if only an optional step uses them.
-Pass a root field by keyword. A positional `DataNode` may supply a non-root
+Supply every field without a fixed table, even if only an optional step uses it.
+Pass a non-fixed root by keyword. A positional `DataNode` may supply a non-root
 field by its `name`. Omit [fixed tables](pipelines.md#use-a-fixed-table)
 from the arguments because the hub supplies them.
 

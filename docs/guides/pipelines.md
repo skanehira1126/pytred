@@ -49,8 +49,9 @@ with `hub.get("paid").table` or `hub.get("totals").table` after execution.
 
 ## Use a fixed table
 
-To process several batches against the same code master, put the `Root`
-annotation on a getter and pass only the batch to `execute()`.
+To process several batches against the same code master, declare `master`
+as the `Root` field. Give its name to `@cached_fixed_table("master")` and
+pass only the batch to `execute()`.
 
 ```python
 from typing import Annotated
@@ -63,10 +64,11 @@ from pytred.decorators import cached_fixed_table, polars_table
 
 
 class ByCode(DataHub):
+    master: Annotated[pl.DataFrame, Root(metadata=None)]
     rows: Annotated[pl.DataFrame, Input(metadata=None)]
 
-    @cached_fixed_table
-    def master(self) -> Annotated[pl.DataFrame, Root(metadata=None)]:
+    @cached_fixed_table("master")
+    def load_master(self) -> pl.DataFrame:
         return pl.DataFrame({"code": ["A", "B"]})
 
     @polars_table(0, "code", join="left")
@@ -81,16 +83,20 @@ assert first.sort("code").rows() == [("A", 5), ("B", None)]
 assert second.sort("code").rows() == [("A", None), ("B", 7)]
 ```
 
-Use `@cached_fixed_table` to reuse the raw DataFrame within one hub instance.
-For a source that changes between runs, import `fixed_table` from
-`pytred.decorators` and use `@fixed_table` to load it on each run. Both
-decorators also accept `Annotated[pl.DataFrame, Input(metadata=None)]` for a
-lookup table. A getter takes only `self` and its name identifies the table.
-Passing that name to `execute()` raises `ValueError`.
+The hub caches the raw DataFrame per instance. For a source that changes
+between runs, import `fixed_table` from `pytred.decorators` and use
+`@fixed_table("master")` to load it on each run. Both decorators also
+support fields marked with `Input`.
+
+The getter takes only `self`. Give it a distinct name such as `load_master`.
+Use the declared field name (`master`) in hooks and table method parameters.
+Two getters targeting the same field raise `ValueError` at class definition,
+even if one is inherited or they have the same method name. Passing that
+field to `execute()` also raises `ValueError`.
 
 Validation and preparation still run on every batch. Treat raw inputs as
 read-only. Use `hub.get("master").table` to inspect the current run's prepared
-table. Direct access to `hub.master` reads the raw property and calls the
+table. Direct access to `hub.load_master` reads the raw property and calls the
 getter again for an uncached table.
 
 ## Choose joins and output rows
@@ -112,7 +118,7 @@ of the joined DataFrame.
 ## Join a precomputed table
 
 Pass a `DataNode` positionally when a table already has a name, keys, and join
-settings. Supply a root declared as a field by keyword.
+settings. Supply a non-fixed root by keyword.
 
 ```python
 from typing import Annotated
@@ -162,6 +168,10 @@ method name. Inherited table methods, fixed tables and input hooks cannot be sha
 Inherited tables run and join first. Within the subclass,
 `@polars_table(order, ...)` orders its own tables, so numbering can restart at
 zero. The final joins are followed by one call to `post_step()`.
+
+`DataHub` uses a metaclass to catch duplicate getter names while Python
+builds the class. If a mixin has its own metaclass, it must be compatible
+with `type(DataHub)`.
 
 ## Combine pipelines
 

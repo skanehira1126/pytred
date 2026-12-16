@@ -8,9 +8,9 @@ for that run.
 
 - Declare one `Root` and any other required `Input` tables with
   `Annotated`. Use `metadata=None` when there is no metadata. Supply every
-  field on each run, even if only an optional method uses it. For inputs
+  field without a fixed table on each run, even if only an optional method uses it. For inputs
   loaded by the hub, see [Fixed tables](decorators.md#fixed-tables).
-- Pass a root field as a named Polars DataFrame. Additional named DataFrames
+- Pass a non-fixed root as a named Polars DataFrame. Additional named DataFrames
   become dependencies with `join=None`. Positional DataNodes carry their own
   names, keys and join strategies.
 - A method decorated with `@polars_table` produces one table named after the
@@ -158,7 +158,7 @@ input nodes in the viewer use the class declarations. See the [CLI guide](cli-gu
 
 ## Inspect and Debug
 
-- For a missing required input error, compare the `Root` and `Input` fields
+- For a missing required input error, compare the non-fixed `Root` and `Input` fields
   with the supplied names, including names supplied by DataNodes.
 - For a missing method dependency, check the spelling and the producer's order.
   For optional-step behavior, return types, join keys, and uniqueness checks,

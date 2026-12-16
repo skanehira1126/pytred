@@ -48,14 +48,16 @@ result = hub.execute(
 # result has columns id, total and rows (1, 30), (2, null).
 ```
 
-Choose one `Root` as the starting table for joins. Supply each input declared
-as a field on every call, passing the root by keyword. Additional named DataFrames are
-available to methods by name. Pass a positional `DataNode` to `execute()` to
-supply a computed, non-root table with its own name, join method and keys.
+Choose one `Root` as the starting table for joins. Pass the root by keyword
+and supply the other inputs on each run, omitting fixed tables. Additional
+named DataFrames are available to methods by name. Pass a positional
+`DataNode` to `execute()` to supply a computed, non-root table with its own
+name, join method and keys.
 
-To keep a code master in the hub, declare it as a [fixed table](docs/guides/pipelines.md#use-a-fixed-table).
-`@cached_fixed_table` loads it once per instance and `@fixed_table` loads it
-on each run. Both support `Root` and `Input` return annotations.
+To supply `customers` from the hub, keep its field declaration and add a
+[fixed table](docs/guides/pipelines.md#use-a-fixed-table) getter.
+`@cached_fixed_table("customers")` loads the table once per instance and
+`@fixed_table("customers")` loads it on each run. Both support `Root` and `Input`.
 
 For a full outer join, use `join="full"` with a decorator or a `DataNode`.
 Migrate existing `join="outer"` declarations to `join="full"`. The installed
@@ -126,7 +128,7 @@ field is an object when defined and `null` otherwise in JSON.
 
 Starting in 1.1, each entry also has `source`: an absolute `file` path and a
 one-based `line` at the beginning of the definition, including decorators.
-Declared inputs point to the field or fixed table getter. Inferred
+Declared inputs point to annotations directly in the class body. Inferred
 inputs and definitions without retrievable source files have `source: null`
 (`source unavailable` in compact output).
 
@@ -135,7 +137,7 @@ methods, and `null` for input tables where it does not apply. This describes
 whether a method can be skipped when dependencies are missing, not whether it
 was skipped during an execution.
 
-Input definitions come from field annotations and fixed table return annotations.
+Input definitions come from the class annotations shown in the quick start.
 Set `metadata=None` when a table has no description. The CLI reads declared
 metadata without inspecting DataFrame contents. A supplied DataNode keeps its
 own metadata, so its runtime metadata may differ from the pipeline declaration.

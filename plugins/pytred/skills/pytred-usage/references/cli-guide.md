@@ -45,8 +45,7 @@ names produce an error on stderr with exit code 2 and no stdout.
 JSON and the Python dictionary also include `source` on the hub and each table:
 `{"file": "/absolute/path/pipeline.py", "line": 12}`. Lines are one-based and
 start at the first decorator, if present. Declared inputs point to their
-field or fixed table getter in the declaring class, including inherited inputs.
-Inferred inputs and definitions without
+annotation in the class that declared the input, including inherited inputs. Inferred inputs and definitions without
 retrievable source files have `source: null`.
 
 For pytred 1.0, use the default JSON command above; the inspection options and
