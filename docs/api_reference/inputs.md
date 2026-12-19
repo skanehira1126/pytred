@@ -6,8 +6,10 @@ call to `execute()` unless a [fixed table getter](../guides/pipelines.md#use-a-f
 provides it. Input names must differ from decorated processing method names.
 
 Each field can have one fixed table getter, including inherited getters.
-Duplicate targets, repeated getter names and getter names that shadow `DataHub`
-attributes such as `root_df` raise `ValueError` when the class is defined.
+Two distinct methods targeting the same field raise `ValueError` at class
+definition. Getter names must not shadow `DataHub` members such as `root_df`.
+If a class body defines a method twice under the same name, Python keeps
+only its last definition.
 
 ```python
 from typing import Annotated

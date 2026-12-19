@@ -11,7 +11,6 @@ from pytred import DataHub
 from pytred import DataNode
 from pytred._types import Input
 from pytred._types import Root
-from pytred.decorators import cached_fixed_table
 from pytred.decorators import fixed_table
 from pytred.decorators import polars_table
 from pytred.decorators.polars import prepare_input
@@ -31,7 +30,7 @@ def test_cached_master_is_per_hub_and_fixed_input_refreshes_each_run():
         rows: Annotated[pl.DataFrame, Input(metadata=None)]
         rates: Annotated[pl.DataFrame, Input(metadata=None)]
 
-        @cached_fixed_table("master")
+        @fixed_table("master", cache=True)
         def read_codes(self) -> pl.DataFrame:
             return pl.DataFrame({"code": next(masters)})
 
@@ -66,7 +65,7 @@ def test_hooks_receive_raw_fixed_tables_each_run():
         def next_batch(self) -> pl.DataFrame:
             return pl.DataFrame({"id": next(batches)})
 
-        @cached_fixed_table("catalog")
+        @fixed_table("catalog", cache=True)
         def load_catalog(self) -> pl.DataFrame:
             return pl.DataFrame({"id": [1, 2], "price": [10, 20]})
 
@@ -86,7 +85,7 @@ def test_hooks_receive_raw_fixed_tables_each_run():
     assert hub.execute().rows() == [(1, 10)]
     assert hub.execute().rows() == [(2, 20)]
     assert validated == [2, 2]
-    assert_frame_equal(hub.get("catalog").table, hub.load_catalog.tail(1))
+    assert_frame_equal(hub.get("catalog").table, hub.load_catalog().tail(1))
 
 
 def test_inspection_points_to_the_inherited_field_without_loading_it():
@@ -97,7 +96,7 @@ def test_inspection_points_to_the_inherited_field_without_loading_it():
     class Child(Parent):
         details = TableMetadata(description="Other")
 
-        @cached_fixed_table("master")
+        @fixed_table("master", cache=True)
         def get_codes(self) -> pl.DataFrame:
             pytest.fail("Inspection must not load the master")
 
@@ -123,7 +122,7 @@ def test_invalid_arguments_fail_before_loading_fixed_tables():
         def read_master(self) -> pl.DataFrame:
             pytest.fail("Invalid arguments must not trigger a load")
 
-        @cached_fixed_table("lookup")
+        @fixed_table("lookup", cache=True)
         def read_lookup(self) -> pl.DataFrame:
             pytest.fail("Invalid arguments must not trigger a load")
 
@@ -143,7 +142,7 @@ def test_invalid_result_is_not_cached():
     class Hub(DataHub):
         master: Annotated[pl.DataFrame, Root(metadata=None)]
 
-        @cached_fixed_table("master")
+        @fixed_table("master", cache=True)
         def load_master(self) -> pl.DataFrame:
             return next(frames)
 
@@ -153,11 +152,10 @@ def test_invalid_result_is_not_cached():
     assert_frame_equal(hub.execute(), pl.DataFrame(schema={"id": pl.Int64}))
 
 
-@pytest.mark.parametrize("decorator", [fixed_table, cached_fixed_table])
 @pytest.mark.parametrize("name", ["", None])
-def test_fixed_table_requires_a_nonempty_field_name(decorator, name):
+def test_fixed_table_requires_a_nonempty_field_name(name):
     with pytest.raises(TypeError, match="name of a declared Root or Input field"):
-        decorator(name)
+        fixed_table(name)
 
 
 def test_fixed_getter_requires_a_declared_target():
@@ -186,7 +184,7 @@ def test_fixed_getter_cannot_depend_on_another_table():
         class WithDependency(DataHub):
             master: Annotated[pl.DataFrame, Root(metadata=None)]
 
-            @cached_fixed_table("master")
+            @fixed_table("master", cache=True)
             def read_master(self, rows) -> pl.DataFrame:
                 return rows
 
@@ -202,8 +200,19 @@ def test_fixed_getter_cannot_replace_the_prepared_root_property():
                 return pl.DataFrame()
 
 
-@pytest.mark.parametrize("second", [fixed_table, cached_fixed_table])
-def test_duplicate_fixed_target_identifies_both_getters(second):
+def test_reserved_getter_name_cannot_replace_decorator_collection():
+    with pytest.raises(ValueError, match="_get_decorators"):
+
+        class Hub(DataHub):
+            master: Annotated[pl.DataFrame, Root(metadata=None)]
+
+            @fixed_table("master")
+            def _get_decorators(self) -> pl.DataFrame:
+                pytest.fail("Class creation must not invoke the getter")
+
+
+@pytest.mark.parametrize("cache", [False, True])
+def test_duplicate_fixed_target_identifies_both_getters(cache):
     with pytest.raises(ValueError) as error:
 
         class Hub(DataHub):
@@ -213,55 +222,76 @@ def test_duplicate_fixed_target_identifies_both_getters(second):
             def read_codes(self) -> pl.DataFrame:
                 pytest.fail("Duplicate declarations must fail before loading")
 
-            @second("master")
+            @fixed_table("master", cache=cache)
             def read_backup(self) -> pl.DataFrame:
                 pytest.fail("Duplicate declarations must fail before loading")
 
     assert all(name in str(error.value) for name in ("Hub", "master", "read_codes", "read_backup"))
 
 
-@pytest.mark.parametrize("first", [fixed_table("master"), property])
-def test_repeated_getter_name_cannot_silently_replace_the_first_definition(first):
-    with pytest.raises(ValueError, match="load_codes.*master"):
-
-        class Hub(DataHub):
-            master: Annotated[pl.DataFrame, Root(metadata=None)]
-
-            @first
-            def load_codes(self) -> pl.DataFrame:
-                return pl.DataFrame({"code": ["A"]})
-
-            @cached_fixed_table("master")
-            def load_codes(self) -> pl.DataFrame:  # noqa: F811
-                return pl.DataFrame({"code": ["B"]})
-
-
-def test_duplicate_getter_check_allows_regular_property_setters():
+def test_repeated_method_name_uses_last_definition():
     class Hub(DataHub):
         master: Annotated[pl.DataFrame, Root(metadata=None)]
 
-        @property
-        def code(self):
-            return self._code
-
-        @code.setter
-        def code(self, value):
-            self._code = value
-
         @fixed_table("master")
-        def load_master(self) -> pl.DataFrame:
-            return pl.DataFrame({"code": [self.code]})
+        def load_codes(self) -> pl.DataFrame:
+            pytest.fail("The first definition was replaced")
+
+        @fixed_table("master", cache=True)
+        def load_codes(self) -> pl.DataFrame:  # noqa: F811
+            return pl.DataFrame({"code": ["B"]})
+
+    assert Hub().execute().item() == "B"
+
+
+def test_direct_method_calls_share_only_successful_results_with_execute():
+    attempts = iter([OSError("offline"), 1, 2])
+
+    class Hub(DataHub):
+        master: Annotated[pl.DataFrame, Root(metadata=None)]
+
+        @fixed_table("master", cache=True)
+        def load_codes(self) -> pl.DataFrame:
+            value = next(attempts)
+            if isinstance(value, OSError):
+                raise value
+            return pl.DataFrame({"id": [value]})
 
     hub = Hub()
-    hub.code = "A"
-    assert hub.execute().item() == "A"
+    with pytest.raises(OSError, match="offline"):
+        hub.load_codes()
+    assert hub.load_codes().item() == 1
+    assert hub.execute().item() == 1
+    assert Hub().execute().item() == 2
+
+
+def test_two_cached_inputs_keep_independent_raw_frames():
+    codes = iter(["A"])
+    prices = iter([10])
+
+    class Hub(DataHub):
+        master: Annotated[pl.DataFrame, Root(metadata=None)]
+        rates: Annotated[pl.DataFrame, Input(metadata=None)]
+
+        @fixed_table("master", cache=True)
+        def load_codes(self) -> pl.DataFrame:
+            return pl.DataFrame({"code": [next(codes)]})
+
+        @fixed_table("rates", cache=True)
+        def load_prices(self) -> pl.DataFrame:
+            return pl.DataFrame({"price": [next(prices)]})
+
+    hub = Hub()
+    for _ in range(2):
+        assert hub.execute().item() == "A"
+        assert hub.get("rates").table.item() == 10
 
 
 def test_inherited_fixed_table_preserves_root_and_method_constraints():
     class Parent(DataHub):
         master: Annotated[pl.DataFrame, Root(metadata=None)]
 
-        @cached_fixed_table("master")
+        @fixed_table("master", cache=True)
         def read_codes(self) -> pl.DataFrame:
             return pl.DataFrame({"id": [1]})
 
@@ -278,7 +308,7 @@ def test_inherited_fixed_table_preserves_root_and_method_constraints():
     with pytest.raises(ValueError, match="master.*read_codes.*read_other"):
 
         class Duplicate(Parent):
-            @cached_fixed_table("master")
+            @fixed_table("master", cache=True)
             def read_other(self) -> pl.DataFrame:
                 return pl.DataFrame()
 

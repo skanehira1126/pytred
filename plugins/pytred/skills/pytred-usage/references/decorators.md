@@ -30,10 +30,10 @@ Use `polars_table` for the full set of options.
 
 ## Fixed tables
 
-When the installed `pytred.decorators` exposes `fixed_table` and
-`cached_fixed_table`, use a getter to supply a root or lookup table.
-Use `@fixed_table("master")` to load on each run or `@cached_fixed_table("master")`
-to reuse the raw DataFrame within one hub instance.
+When the installed `pytred.decorators` exposes `fixed_table`, use a method
+to supply a root or lookup table. Use `@fixed_table("master")` to load on
+each run or `@fixed_table("master", cache=True)` to reuse the raw DataFrame
+within one hub instance.
 
 ```python
 from typing import Annotated
@@ -42,13 +42,13 @@ import polars as pl
 
 from pytred import DataHub
 from pytred._types import Root
-from pytred.decorators import cached_fixed_table
+from pytred.decorators import fixed_table
 
 
 class Codes(DataHub):
     master: Annotated[pl.DataFrame, Root(metadata=None)]
 
-    @cached_fixed_table("master")
+    @fixed_table("master", cache=True)
     def load_master(self) -> pl.DataFrame:
         return pl.DataFrame({"code": ["A", "B"]})
 

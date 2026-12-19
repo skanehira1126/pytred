@@ -50,7 +50,7 @@ with `hub.get("paid").table` or `hub.get("totals").table` after execution.
 ## Use a fixed table
 
 To process several batches against the same code master, declare `master`
-as the `Root` field. Give its name to `@cached_fixed_table("master")` and
+as the `Root` field. Give its name to `@fixed_table("master", cache=True)` and
 pass only the batch to `execute()`.
 
 ```python
@@ -60,14 +60,14 @@ import polars as pl
 
 from pytred import DataHub
 from pytred._types import Input, Root
-from pytred.decorators import cached_fixed_table, polars_table
+from pytred.decorators import fixed_table, polars_table
 
 
 class ByCode(DataHub):
     master: Annotated[pl.DataFrame, Root(metadata=None)]
     rows: Annotated[pl.DataFrame, Input(metadata=None)]
 
-    @cached_fixed_table("master")
+    @fixed_table("master", cache=True)
     def load_master(self) -> pl.DataFrame:
         return pl.DataFrame({"code": ["A", "B"]})
 
@@ -83,21 +83,24 @@ assert first.sort("code").rows() == [("A", 5), ("B", None)]
 assert second.sort("code").rows() == [("A", None), ("B", 7)]
 ```
 
-The hub caches the raw DataFrame per instance. For a source that changes
-between runs, import `fixed_table` from `pytred.decorators` and use
-`@fixed_table("master")` to load it on each run. Both decorators also
-support fields marked with `Input`.
+Use `@fixed_table("master")` to load a fresh DataFrame on each run.
+With `cache=True`, each hub instance reuses the first raw DataFrame returned
+by the method. A failed load or an invalid return value leaves the cache
+empty so the next call can retry.
 
-The getter takes only `self`. Give it a distinct name such as `load_master`.
-Use the declared field name (`master`) in hooks and table method parameters.
-Two getters targeting the same field raise `ValueError` at class definition,
-even if one is inherited or they have the same method name. Passing that
-field to `execute()` also raises `ValueError`.
+The method takes only `self`. Use the declared field name (`master`) in
+hooks and processing steps. Two distinct methods targeting the same field
+raise `ValueError`, including inherited methods. Passing that field to
+`execute()` also raises `ValueError`.
 
-Validation and preparation still run on every batch. Treat raw inputs as
-read-only. Use `hub.get("master").table` to inspect the current run's prepared
-table. Direct access to `hub.load_master` reads the raw property and calls the
-getter again for an uncached table.
+Validation and preparation run on every batch. Treat raw inputs as read-only.
+Use `hub.get("master").table` to inspect the prepared table for the current
+run. Calling `hub.load_master()` directly returns the raw DataFrame and
+follows the same cache setting as `execute()`.
+
+Use the same decorator for an `Input` that needs validation or preparation.
+For an intermediate lookup that needs neither, a `@polars_table(0)` method
+taking only `self` can load it during processing.
 
 ## Choose joins and output rows
 
@@ -168,10 +171,6 @@ method name. Inherited table methods, fixed tables and input hooks cannot be sha
 Inherited tables run and join first. Within the subclass,
 `@polars_table(order, ...)` orders its own tables, so numbering can restart at
 zero. The final joins are followed by one call to `post_step()`.
-
-`DataHub` uses a metaclass to catch duplicate getter names while Python
-builds the class. If a mixin has its own metaclass, it must be compatible
-with `type(DataHub)`.
 
 ## Combine pipelines
 

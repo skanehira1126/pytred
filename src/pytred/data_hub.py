@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from abc import ABCMeta
 from collections.abc import Iterator
 from collections.abc import Sequence
 from dataclasses import replace
@@ -21,8 +20,6 @@ from pytred._types import Root
 from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
-from pytred.decorators.fixed import FixedTableNamespace
-from pytred.decorators.fixed import collect_fixed_tables
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
@@ -46,16 +43,7 @@ class _Unset:
 _UNSET = _Unset()
 
 
-class _DataHubMeta(ABCMeta):
-    """Detect duplicate fixed table getter names before class creation."""
-
-    @classmethod
-    def __prepare__(mcls, name: str, bases: tuple[type, ...], /, **kwargs) -> FixedTableNamespace:
-        """Track assignments to fixed table getters in the class body."""
-        return FixedTableNamespace(super().__prepare__(name, bases, **kwargs))
-
-
-class DataHub(metaclass=_DataHubMeta):
+class DataHub:
     """Run an ordered pipeline of Polars tables and join its results to a root DataFrame.
 
     Define a pipeline by subclassing DataHub or an existing hub. Mark one required input
@@ -65,7 +53,7 @@ class DataHub(metaclass=_DataHubMeta):
     decorator. The class keyword ``metadata`` describes the final output.
 
     Use ``@fixed_table("name")`` to load an input on each run or
-    ``@cached_fixed_table("name")`` to load it once per hub instance.
+    ``@fixed_table("name", cache=True)`` to load it once per hub instance.
     Each field can have one getter, including inherited getters.
     Pass the remaining inputs to ``execute()`` on each run.
     A parent pipeline can pass an intermediate DataFrame as the named root of
@@ -99,10 +87,12 @@ class DataHub(metaclass=_DataHubMeta):
     metadata: ClassVar[TableMetadata | None] = None
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
     _fixed_tables: ClassVar[dict[str, str]] = {}
+    _fixed_table_cache: dict[str, pl.DataFrame]
     tables: dict[str, DataNode | EmptyDataNode]
     table_order: TableExecutionOrders
 
     def __init__(self) -> None:
+        self._fixed_table_cache = {}
         self.tables = {}
         self.table_order = self.registered_tables_order.copy()
 
@@ -119,7 +109,15 @@ class DataHub(metaclass=_DataHubMeta):
         or multiple getters or prepare hooks targeting the same input.
         """
         super().__init_subclass__(**kwargs)
-        cls._fixed_tables = collect_fixed_tables(cls)
+        (
+            table_join_info,
+            table_join_keys,
+            table_order,
+            cls.prepare_functions,
+            cls.validate_functions,
+            cls._fixed_tables,
+        ) = DataHub._get_decorators(cls)
+
         reserved = vars(DataHub).keys() | DataHub.__annotations__.keys()
         if conflicts := reserved.intersection(cls._fixed_tables.values()):
             raise ValueError(f"Fixed getters conflict with DataHub members: {sorted(conflicts)}")
@@ -130,32 +128,17 @@ class DataHub(metaclass=_DataHubMeta):
 
         cls.input_tables = cls._collect_inputs()
 
-        cls.table_join_info = {}
-        cls.table_join_keys = {}
-        cls.registered_tables_order = {}
-
-        # get annotated functions
-        (
-            table_join_info,
-            table_join_keys,
-            table_order,
-            prepare_functions,
-            validate_functions,
-        ) = cls._get_decorators()
-
         if conflicts := cls.input_tables.keys() & table_order.keys():
             raise ValueError(f"Input tables conflict with processing methods: {sorted(conflicts)}")
 
-        cls.table_join_info.update(table_join_info)
-        cls.table_join_keys.update(table_join_keys)
+        cls.table_join_info = table_join_info
+        cls.table_join_keys = table_join_keys
         inherited = parent.registered_tables_order
         offset = max(inherited.values(), default=-1) + 1
-        cls.registered_tables_order.update(inherited)
+        cls.registered_tables_order = inherited.copy()
         cls.registered_tables_order.update(
             {name: offset + order for name, order in table_order.items() if name not in inherited}
         )
-        cls.prepare_functions = prepare_functions
-        cls.validate_functions = validate_functions
 
     @classmethod
     def _collect_inputs(cls) -> dict[str, InputDefinition]:
@@ -266,32 +249,26 @@ class DataHub(metaclass=_DataHubMeta):
 
         return list_table_order
 
-    @classmethod
+    @staticmethod
     def _get_decorators(
-        cls,
+        hub: type[DataHub],
     ) -> tuple[
         TableJoinMethod,
         TableJoinKeys,
         TableExecutionOrders,
         PrepareFunctions,
         ValidateFunctions,
+        dict[str, str],
     ]:
-        """Collect join settings, execution orders, prepare targets and raw validators."""
-        # tables
+        """Collect processing steps, input hooks and fixed table methods."""
         table_join_info = {}
         table_join_keys = {}
         table_order = {}
-
-        # prepare inputs
         prepare_input_fn: PrepareFunctions = {}
-
-        # validate inputs
         validate_input_fn_list = []
+        fixed_tables: dict[str, str] = {}
 
-        for member in inspect.getmembers(cls):
-            function_name = member[0]
-            function = member[1]
-            # annotated function has table_process_order
+        for function_name, function in inspect.getmembers(hub):
             pytred_meta = getattr(function, "__pytred_meta__", None)
             if pytred_meta is None:
                 continue
@@ -302,17 +279,26 @@ class DataHub(metaclass=_DataHubMeta):
                 if keys := pytred_meta.get("keys", None):
                     table_join_keys[function_name] = keys
 
-            if pytred_meta["meta_type"] == "prepare":
+            elif pytred_meta["meta_type"] == "fixed":
+                target = pytred_meta["target"]
+                if target in fixed_tables:
+                    raise ValueError(
+                        f"{hub.__name__} defines two fixed tables for {target!r}: "
+                        f"{fixed_tables[target]} and {function_name}."
+                    )
+                fixed_tables[target] = function_name
+
+            elif pytred_meta["meta_type"] == "prepare":
                 target = pytred_meta["target"]
                 if target in prepare_input_fn:
                     previous = prepare_input_fn[target]
                     raise ValueError(
-                        f"{cls.__name__} defines two prepare hooks for {target!r}: "
+                        f"{hub.__name__} defines two prepare hooks for {target!r}: "
                         f"{previous} and {function_name}. Combine them into one method."
                     )
                 prepare_input_fn[target] = function_name
 
-            if pytred_meta["meta_type"] == "validate":
+            elif pytred_meta["meta_type"] == "validate":
                 validate_input_fn_list.append(function_name)
 
         return (
@@ -321,6 +307,7 @@ class DataHub(metaclass=_DataHubMeta):
             table_order,
             prepare_input_fn,
             validate_input_fn_list,
+            fixed_tables,
         )
 
     def get_root_table_name(self) -> str:
@@ -425,7 +412,7 @@ class DataHub(metaclass=_DataHubMeta):
             raise ValueError(f"Missing required input tables: {names}")
 
         if self._fixed_tables:
-            fixed = {name: getattr(self, getter) for name, getter in self._fixed_tables.items()}
+            fixed = {name: getattr(self, getter)() for name, getter in self._fixed_tables.items()}
             input_tables.extend(self.parse_tables_to_node(**fixed))
 
         # User defined tables

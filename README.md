@@ -56,8 +56,9 @@ name, join method and keys.
 
 To supply `customers` from the hub, keep its field declaration and add a
 [fixed table](docs/guides/pipelines.md#use-a-fixed-table) getter.
-`@cached_fixed_table("customers")` loads the table once per instance and
-`@fixed_table("customers")` loads it on each run. Both support `Root` and `Input`.
+Use `@fixed_table("customers")` to reload on each run or
+`@fixed_table("customers", cache=True)` to reuse the raw DataFrame within
+one hub instance. The decorator works with both `Root` and `Input` fields.
 
 For a full outer join, use `join="full"` with a decorator or a `DataNode`.
 Migrate existing `join="outer"` declarations to `join="full"`. The installed

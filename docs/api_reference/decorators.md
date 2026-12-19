@@ -5,12 +5,6 @@ Use [fixed tables](../guides/pipelines.md#use-a-fixed-table) to supply inputs,
 and `polars_table` for processing steps.
 
 ::: pytred.decorators.fixed.fixed_table
-    options:
-      members: false
-
-::: pytred.decorators.fixed.cached_fixed_table
-    options:
-      members: false
 
 ::: pytred.decorators.polars.polars_table
 
