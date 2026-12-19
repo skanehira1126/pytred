@@ -153,6 +153,13 @@ def test_invalid_result_is_not_cached():
     assert_frame_equal(hub.execute(), pl.DataFrame(schema={"id": pl.Int64}))
 
 
+@pytest.mark.parametrize("decorator", [fixed_table, cached_fixed_table])
+@pytest.mark.parametrize("name", ["", None])
+def test_fixed_table_requires_a_nonempty_field_name(decorator, name):
+    with pytest.raises(TypeError, match="name of a declared Root or Input field"):
+        decorator(name)
+
+
 def test_fixed_getter_requires_a_declared_target():
     with pytest.raises(TypeError, match="load_master.*typo.*Annotated"):
 
@@ -227,6 +234,27 @@ def test_repeated_getter_name_cannot_silently_replace_the_first_definition(first
             @cached_fixed_table("master")
             def load_codes(self) -> pl.DataFrame:  # noqa: F811
                 return pl.DataFrame({"code": ["B"]})
+
+
+def test_duplicate_getter_check_allows_regular_property_setters():
+    class Hub(DataHub):
+        master: Annotated[pl.DataFrame, Root(metadata=None)]
+
+        @property
+        def code(self):
+            return self._code
+
+        @code.setter
+        def code(self, value):
+            self._code = value
+
+        @fixed_table("master")
+        def load_master(self) -> pl.DataFrame:
+            return pl.DataFrame({"code": [self.code]})
+
+    hub = Hub()
+    hub.code = "A"
+    assert hub.execute().item() == "A"
 
 
 def test_inherited_fixed_table_preserves_root_and_method_constraints():
