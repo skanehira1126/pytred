@@ -2,10 +2,11 @@
 
 ## A required input is missing
 
-Compare the names passed to `execute()` with every `Root` and `Input`
-declaration. All declared inputs are required on every call, even if only an
-optional step uses them. Supply the root as a keyword DataFrame; a positional
-`DataNode` may supply a non-root input by its `name`.
+Compare the names passed to `execute()` with the `Root` and `Input` fields.
+Supply every field without a fixed table, even if only an optional step uses it.
+Pass a non-fixed root by keyword. A positional `DataNode` may supply a non-root
+field by its `name`. Omit [fixed tables](pipelines.md#use-a-fixed-table)
+from the arguments because the hub supplies them.
 
 ## A method cannot find its dependency
 

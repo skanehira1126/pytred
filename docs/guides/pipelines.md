@@ -47,6 +47,61 @@ result = hub.execute(
 `paid` is an intermediate table; only `totals` joins the root. Inspect either
 with `hub.get("paid").table` or `hub.get("totals").table` after execution.
 
+## Use a fixed table
+
+To process several batches against the same code master, declare `master`
+as the `Root` field. Give its name to `@fixed_table("master", cache=True)` and
+pass only the batch to `execute()`.
+
+```python
+from typing import Annotated
+
+import polars as pl
+
+from pytred import DataHub
+from pytred._types import Input, Root
+from pytred.decorators import fixed_table, polars_table
+
+
+class ByCode(DataHub):
+    master: Annotated[pl.DataFrame, Root(metadata=None)]
+    rows: Annotated[pl.DataFrame, Input(metadata=None)]
+
+    @fixed_table("master", cache=True)
+    def load_master(self) -> pl.DataFrame:
+        return pl.DataFrame({"code": ["A", "B"]})
+
+    @polars_table(0, "code", join="left")
+    def totals(self, rows):
+        return rows.group_by("code").agg(total=pl.col("amount").sum())
+
+
+hub = ByCode()
+first = hub.execute(rows=pl.DataFrame({"code": ["A", "A"], "amount": [2, 3]}))
+second = hub.execute(rows=pl.DataFrame({"code": ["B"], "amount": [7]}))
+assert first.sort("code").rows() == [("A", 5), ("B", None)]
+assert second.sort("code").rows() == [("A", None), ("B", 7)]
+```
+
+Use `@fixed_table("master")` to load a fresh DataFrame on each run.
+With `cache=True`, each hub instance reuses the first raw DataFrame returned
+by the method. A failed load or an invalid return value leaves the cache
+empty so the next call can retry.
+
+The method takes only `self`. Use the declared field name (`master`) in
+hooks and processing steps. Two distinct methods targeting the same field
+raise `ValueError`, including inherited methods. Passing that field to
+`execute()` also raises `ValueError`.
+
+Validation and preparation run on every batch. Treat raw inputs as read-only.
+Use `hub.get("master").table` to inspect the prepared table for the current
+run. Calling `hub.load_master()` directly returns the raw DataFrame and
+follows the same cache setting as `execute()`.
+
+Use the same decorator for an `Input` that needs validation or preparation.
+For an intermediate lookup that needs neither, a `@polars_table(0)` method
+taking only `self` can load it during processing.
+
 ## Choose joins and output rows
 
 Set `join="left"` to keep root rows, or choose another supported Polars join
@@ -66,7 +121,7 @@ of the joined DataFrame.
 ## Join a precomputed table
 
 Pass a `DataNode` positionally when a table already has a name, keys, and join
-settings. Supply the root as a keyword DataFrame.
+settings. Supply a non-fixed root by keyword.
 
 ```python
 from typing import Annotated
@@ -98,7 +153,7 @@ and join settings.
 
 Use `@validate_raw_inputs` for checks that should stop a run on invalid input,
 and `@prepare_input("input_name")` to replace an input with a prepared DataFrame.
-Import both from `pytred.decorators`. Validators run first; prepare hooks read
+Import both from `pytred.decorators.polars`. Validators run first. Prepare hooks read
 raw inputs and their replacements are applied together before processing steps.
 See [decorator parameters](../api_reference/decorators.md).
 
@@ -118,7 +173,7 @@ returns an `EmptyDataNode` for skipped steps; an unregistered name raises
 ## Extend a pipeline
 
 Subclass a single existing hub to append tables. Give each new table a fresh
-method name. Inherited table methods and input hooks cannot be shadowed.
+method name. Inherited table methods, fixed tables and input hooks cannot be shadowed.
 Inherited tables run and join first. Within the subclass,
 `@polars_table(order, ...)` orders its own tables, so numbering can restart at
 zero. The final joins are followed by one call to `post_step()`.

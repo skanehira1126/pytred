@@ -48,10 +48,17 @@ result = hub.execute(
 # result has columns id, total and rows (1, 30), (2, null).
 ```
 
-Choose one `Root` as the starting table for joins. Supply it by keyword and
-provide every declared input on each call. Additional named DataFrames are
-available to methods by name. Pass a positional `DataNode` to `execute()` to
-supply a computed, non-root table with its own name, join method and keys.
+Choose one `Root` as the starting table for joins. Pass the root by keyword
+and supply the other inputs on each run, omitting fixed tables. Additional
+named DataFrames are available to methods by name. Pass a positional
+`DataNode` to `execute()` to supply a computed, non-root table with its own
+name, join method and keys.
+
+To supply `customers` from the hub, keep its field declaration and add a
+[fixed table](docs/guides/pipelines.md#use-a-fixed-table) getter.
+Use `@fixed_table("customers")` to reload on each run or
+`@fixed_table("customers", cache=True)` to reuse the raw DataFrame within
+one hub instance. The decorator works with both `Root` and `Input` fields.
 
 For a full outer join, use `join="full"` with a decorator or a `DataNode`.
 Migrate existing `join="outer"` declarations to `join="full"`. The installed

@@ -8,6 +8,7 @@ import polars as pl
 
 from pytred._types import check_polars_join_keys as check_polars_join_keys
 from pytred._types import validate_polars_join
+from pytred.decorators.fixed import fixed_table as fixed_table
 from pytred.decorators.polars import polars_table
 
 
