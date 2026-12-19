@@ -89,8 +89,9 @@ def fixed_table(
 
         @wraps(func)
         def get(instance: _Hub) -> pl.DataFrame:
-            if cache and table_name in instance._fixed_table_cache:
-                return instance._fixed_table_cache[table_name]
+            cached_table = instance._fixed_table_cache.get(table_name, None)
+            if cached_table is not None:
+                return cached_table
 
             frame = func(instance)
             if not isinstance(frame, pl.DataFrame):
