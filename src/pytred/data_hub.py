@@ -47,8 +47,11 @@ _UNSET = _Unset()
 
 
 class _DataHubMeta(ABCMeta):
+    """Detect duplicate fixed table getter names before class creation."""
+
     @classmethod
     def __prepare__(mcls, name: str, bases: tuple[type, ...], /, **kwargs) -> FixedTableNamespace:
+        """Track assignments to fixed table getters in the class body."""
         return FixedTableNamespace(super().__prepare__(name, bases, **kwargs))
 
 
@@ -61,8 +64,10 @@ class DataHub(metaclass=_DataHubMeta):
     tables by parameter name and runs in the order set by its ``@polars_table``
     decorator. The class keyword ``metadata`` describes the final output.
 
-    Use ``@fixed_table("name")`` or ``@cached_fixed_table("name")`` to supply
-    a declared input. Pass the remaining inputs to ``execute()`` on each run.
+    Use ``@fixed_table("name")`` to load an input on each run or
+    ``@cached_fixed_table("name")`` to load it once per hub instance.
+    Each field can have one getter, including inherited getters.
+    Pass the remaining inputs to ``execute()`` on each run.
     A parent pipeline can pass an intermediate DataFrame as the named root of
     a child hub. Raw-input validators run before input preparation. Table
     methods receive the prepared DataFrames.
@@ -154,6 +159,11 @@ class DataHub(metaclass=_DataHubMeta):
 
     @classmethod
     def _collect_inputs(cls) -> dict[str, InputDefinition]:
+        """Resolve local and inherited input fields and check fixed table targets.
+
+        The field annotation defines the input's role and metadata. Every fixed
+        table getter must target a declared Polars DataFrame field.
+        """
         hints = get_type_hints(cls, include_extras=True)
         definitions: dict[str, InputDefinition] = {}
         for name, annotation in hints.items():
@@ -183,6 +193,7 @@ class DataHub(metaclass=_DataHubMeta):
 
     @classmethod
     def _validate_table_inheritance(cls) -> type[DataHub]:
+        """Find the single hub parent and reject overrides of its pipeline methods."""
         parents = [base for base in cls.__bases__ if issubclass(base, DataHub)]
         if len(parents) != 1:
             raise TypeError(f"{cls.__name__} must have a single DataHub parent.")
@@ -390,11 +401,13 @@ class DataHub(metaclass=_DataHubMeta):
 
         Notes
         -----
-        Each call clears the previous run, registers inputs, and runs all raw
-        validators. Prepare hooks read those inputs and their replacements are
-        applied together before the table methods run. A validation or preparation
-        error stops the run with the registered inputs still available via get().
-        If a table method fails, get() also exposes completed intermediate tables.
+        Each call clears previous results and registers all inputs, including
+        fixed tables. Cached getters retain the raw frame across runs. Raw
+        validators run on every batch, then prepare hooks read the inputs.
+        Their replacements are applied together before the table methods run.
+        If validation or preparation fails, the run stops and `get()` still
+        exposes the registered inputs. If a table method fails, `get()` also
+        exposes completed intermediate tables.
         """
         # initialize
         self.tables = {}
