@@ -28,12 +28,16 @@ lookup, leave it undeclared and supply it when available.
 `is_validate_unique` to **False** and does not expose `is_optional` or `metadata`.
 Use `polars_table` for the full set of options.
 
+With pytred 1.2.0+, annotate the parameters and return types of table methods
+and input hooks. The decorators preserve these signatures so type checkers
+can catch incorrect arguments on direct calls.
+
 ## Fixed tables
 
-When the installed `pytred.decorators` exposes `fixed_table`, use a method
-to supply a root or lookup table. Use `@fixed_table("master")` to load on
-each run or `@fixed_table("master", cache=True)` to reuse the raw DataFrame
-within one hub instance.
+In pytred 1.2.0+, use `@fixed_table("master")` to load a declared root or
+lookup table on each run. Set `cache=True` to reuse the first valid raw
+DataFrame on the same hub instance. Earlier versions require the caller
+to supply the declared field on each run.
 
 ```python
 from typing import Annotated
@@ -55,12 +59,16 @@ class Codes(DataHub):
 
 hub = Codes()
 output = hub.execute()
+assert output["code"].to_list() == ["A", "B"]
 ```
 
 Use `Input(metadata=...)` for a non-root lookup. Each declared field can have
 one getter taking only `self`, including inherited getters. Omit the field
 from `execute()`. Use its declared name (`master`) in hooks and processing
-methods. Validation and preparation still run on every call.
+methods. Validation and preparation run on every batch. Direct calls to
+`hub.load_master()` share the cache and return the raw frame. Treat it as
+read-only. Use `hub.get("master").table` for the prepared input from the run.
+If the getter raises or returns an invalid value, the next call retries.
 
 ## Validate and prepare inputs
 

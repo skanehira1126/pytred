@@ -23,9 +23,9 @@ for that run.
 - A non-None join adds the table to the root. A table with `join=None` stays
   available for later methods. The optional `filter=pl.Expr` runs after the joins
   and `post_step()`.
-- Each call clears the previous run. Use `hub.get(name).table` to inspect a
-  computed table, including an input. If a method raises, tables registered
-  before the error in this run are still available.
+- Each call clears the previous run's results. If a method raises, tables
+  registered before the error in this run are still available through
+  `hub.get(name)`. See [Inspect and Debug](#inspect-and-debug) for skipped steps.
 
 ## Build a Reusable Pipeline Class
 
@@ -157,6 +157,19 @@ runtime. A supplied DataNode retains its own metadata. CLI inspection and the
 input nodes in the viewer use the class declarations. See the [CLI guide](cli-guide.md).
 
 ## Inspect and Debug
+
+Use `hub.get(name)` on the instance that ran the pipeline. In pytred 1.2.0+,
+use `hub.get(name, allow_skipped=False).table` when the caller requires a
+DataFrame. The strict call narrows the return type to `DataNode`.
+
+| State in this run | `hub.get(name)` | `hub.get(name, allow_skipped=False)` |
+| --- | --- | --- |
+| Registered input or computed result, including zero rows | `DataNode` | `DataNode` |
+| Skipped optional step | `EmptyDataNode` | Raises `TableNotFoundError` |
+| Name absent from this run | Raises `KeyError` | Raises `KeyError` |
+
+For code that also runs on pytred 1.0 or 1.1, check
+`isinstance(node, DataNode)` before reading `node.table` on an optional result.
 
 - For a missing required input error, compare the non-fixed `Root` and `Input` fields
   with the supplied names, including names supplied by DataNodes.

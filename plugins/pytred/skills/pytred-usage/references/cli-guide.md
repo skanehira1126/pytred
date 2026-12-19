@@ -59,6 +59,11 @@ used only by those hooks. Read the source at the reported locations, or use the
 [notebook viewer](usage-guide.md#notebook-visualization) to inspect hooks and joins.
 `--table` accepts input and generated table names, not hook method names.
 
+For a [fixed table](decorators.md#fixed-tables) in pytred 1.2.0+, select
+the declared field with `--table master`. Its source points to the field
+annotation. Inspect the getter in the hub or its parents for the cache setting.
+To check whether a step ran, [inspect the executed hub](usage-guide.md#inspect-and-debug).
+
 Tables are sorted by `(order, name)` in the report. For equal orders this is a
 presentation order, not a promise about execution order.
 

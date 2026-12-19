@@ -1,6 +1,6 @@
 ---
 name: pytred-usage
-description: Build, explain, or debug pytred pipelines with DataHub, DataNode, and @polars_table, including input validation/preparation, metadata definition and inspection via CLI and notebook visualization. Excludes generic Polars work without pytred and Codex plugin installation.
+description: Build, explain, or debug pytred pipelines with DataHub, DataNode, @polars_table, and @fixed_table. Covers input hooks, skipped steps, metadata definition and inspection, the pytred CLI, and notebook visualization. Excludes generic Polars work without pytred and Codex plugin installation.
 ---
 
 # Pytred Usage
@@ -16,9 +16,10 @@ Read only the relevant guidance below. Section names refer to the bundled [usage
 | Build or modify preprocessing | Core Model; Build a Reusable Pipeline Class |
 | Extend an existing hub with additional tables | Core Model; Define Table Metadata |
 | Configure table decorators, optional steps, or key validation | [Decorators: Table methods](references/decorators.md#table-methods) |
+| Load a root or lookup table in the hub, or reuse it across runs | [Fixed tables](references/decorators.md#fixed-tables) |
 | Validate or prepare raw inputs | [Decorators: Validate and prepare inputs](references/decorators.md#validate-and-prepare-inputs) |
 | Join already computed tables | Core Model; Compose Existing Tables with DataNode |
-| Explain missing columns, skipped steps, or errors | Core Model; Inspect and Debug |
+| Explain missing columns, skipped steps, or errors from `DataHub.get()` | Core Model and [Inspect and Debug](references/usage-guide.md#inspect-and-debug) |
 | Explain post_step or output filters | Core Model |
 | Inspect a notebook workflow | Notebook Visualization |
 | Define input, intermediate, or output metadata | Define Table Metadata |

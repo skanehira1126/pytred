@@ -54,7 +54,7 @@ named DataFrames are available to methods by name. Pass a positional
 `DataNode` to `execute()` to supply a computed, non-root table with its own
 name, join method and keys.
 
-To supply `customers` from the hub, keep its field declaration and add a
+With pytred 1.2.0+, the hub can load `customers`. Keep its declaration and add a
 [fixed table](docs/guides/pipelines.md#use-a-fixed-table) getter.
 Use `@fixed_table("customers")` to reload on each run or
 `@fixed_table("customers", cache=True)` to reuse the raw DataFrame within
@@ -70,6 +70,10 @@ Each call clears the previous run's tables. After execution,
 error, `get()` can inspect tables already registered in that run. To compose
 pipelines, pass a parent step's DataFrame to a child hub's `execute()` as its
 named root.
+
+For an optional step in pytred 1.2.0+, use `hub.get("totals", allow_skipped=False)`
+to require a computed result. A skipped step raises `TableNotFoundError`.
+A result with zero rows still returns a `DataNode`.
 
 ## Examples
 
@@ -145,9 +149,9 @@ own metadata, so its runtime metadata may differ from the pipeline declaration.
 
 ## Codex plugin
 
-This repository includes a Codex plugin that teaches AI agents how to use
-`DataHub`, `DataNode`, `@polars_table`, and interactive notebook visualization without relying
-on generic data-pipeline assumptions.
+The Codex plugin helps you build pipelines with `DataHub` and `DataNode`,
+reuse fixed inputs across batches, diagnose skipped steps, and inspect
+workflows in a notebook.
 
 The plugin's guide targets pytred 1.x. Install the Python package as shown in
 Quick start, then install the Codex plugin separately from the repository marketplace:
