@@ -1,7 +1,10 @@
 # Decorators
 
-Use `polars_table` for processing steps, `validate_raw_inputs` for input checks,
-and `prepare_input` for input transformations. See [Build a pipeline](../guides/pipelines.md).
+Use [fixed tables](../guides/pipelines.md#use-a-fixed-table) to supply inputs,
+`validate_raw_inputs` for input checks, `prepare_input` for input transformations
+and `polars_table` for processing steps.
+
+::: pytred.decorators.fixed.fixed_table
 
 ::: pytred.decorators.polars.polars_table
 

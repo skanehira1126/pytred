@@ -1,6 +1,6 @@
 {
   "name": "pytred",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Build and explain pytred preprocessing pipelines with DataHub, DataNode, and polars_table.",
   "author": {
     "name": "Shinichi Kanehira"
@@ -12,8 +12,10 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "pytred",
+    "logo": "./assets/logo-whetstone-data.png",
+    "composerIcon": "./assets/logo-whetstone-data.png",
     "shortDescription": "Build and inspect pytred preprocessing pipelines.",
-    "longDescription": "Use pytred DataHub, DataNode, and polars_table to compose preprocessing pipelines and inspect interactive notebook workflows.",
+    "longDescription": "Build pytred pipelines with DataHub and DataNode, reuse fixed inputs across runs, and diagnose skipped steps in code or a notebook.",
     "developerName": "Shinichi Kanehira",
     "category": "Productivity",
     "capabilities": [],

@@ -6,10 +6,11 @@ Define each pipeline as a subclass of `DataHub`. Construct the hub
 without input tables. Call `hub.execute(...)` or `hub(...)` with the tables
 for that run.
 
-- Declare exactly one `Root` and any other required `Input` fields with
+- Declare one `Root` and any other required `Input` tables with
   `Annotated`. Use `metadata=None` when there is no metadata. Supply every
-  declared name on each run, even if only an optional method uses it.
-- Pass the root as a named Polars DataFrame. Additional named DataFrames
+  field without a fixed table on each run, even if only an optional method uses it. For inputs
+  loaded by the hub, see [Fixed tables](decorators.md#fixed-tables).
+- Pass a non-fixed root as a named Polars DataFrame. Additional named DataFrames
   become dependencies with `join=None`. Positional DataNodes carry their own
   names, keys and join strategies.
 - A method decorated with `@polars_table` produces one table named after the
@@ -22,9 +23,9 @@ for that run.
 - A non-None join adds the table to the root. A table with `join=None` stays
   available for later methods. The optional `filter=pl.Expr` runs after the joins
   and `post_step()`.
-- Each call clears the previous run. Use `hub.get(name).table` to inspect a
-  computed table, including an input. If a method raises, tables registered
-  before the error in this run are still available.
+- Each call clears the previous run's results. If a method raises, tables
+  registered before the error in this run are still available through
+  `hub.get(name)`. See [Inspect and Debug](#inspect-and-debug) for skipped steps.
 
 ## Build a Reusable Pipeline Class
 
@@ -157,8 +158,21 @@ input nodes in the viewer use the class declarations. See the [CLI guide](cli-gu
 
 ## Inspect and Debug
 
-- For a missing required input error, compare the supplied names with all
-  `Root` and `Input` declarations, including names supplied by DataNodes.
+Use `hub.get(name)` on the instance that ran the pipeline. In pytred 1.2.0+,
+use `hub.get(name, allow_skipped=False).table` when the caller requires a
+DataFrame. The strict call narrows the return type to `DataNode`.
+
+| State in this run | `hub.get(name)` | `hub.get(name, allow_skipped=False)` |
+| --- | --- | --- |
+| Registered input or computed result, including zero rows | `DataNode` | `DataNode` |
+| Skipped optional step | `EmptyDataNode` | Raises `TableNotFoundError` |
+| Name absent from this run | Raises `KeyError` | Raises `KeyError` |
+
+For code that also runs on pytred 1.0 or 1.1, check
+`isinstance(node, DataNode)` before reading `node.table` on an optional result.
+
+- For a missing required input error, compare the non-fixed `Root` and `Input` fields
+  with the supplied names, including names supplied by DataNodes.
 - For a missing method dependency, check the spelling and the producer's order.
   For optional-step behavior, return types, join keys, and uniqueness checks,
   read [Table methods](decorators.md#table-methods).

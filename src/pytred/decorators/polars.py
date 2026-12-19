@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import partial
 from functools import wraps
 from logging import getLogger
+from typing import ParamSpec
 
 import polars as pl
 
@@ -12,6 +13,9 @@ from pytred._types import validate_polars_join
 from pytred.exceptions import DuplicatedError
 from pytred.exceptions import InvalidReturnValueError
 from pytred.metadata import TableMetadata
+
+
+P = ParamSpec("P")
 
 
 logger = getLogger(__name__)
@@ -77,7 +81,7 @@ def polars_table(
     is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-):
+) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
@@ -113,7 +117,7 @@ def polars_table(
     """
     _validate_signature(order, keys, join)
 
-    def decorator(func: Callable[..., pl.DataFrame]) -> Callable:
+    def decorator(func: Callable[P, pl.DataFrame]) -> Callable[P, pl.DataFrame]:
         """
         Wraps a data processing function, injecting additional logic to enforce metadata
         specifications such as join method and key uniqueness validation.
@@ -140,7 +144,7 @@ def polars_table(
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
         @wraps(func)
-        def _wrapper(*args, **kwargs):
+        def _wrapper(*args: P.args, **kwargs: P.kwargs) -> pl.DataFrame:
             df = func(*args, **kwargs)
             if not isinstance(df, pl.DataFrame):
                 raise InvalidReturnValueError(
@@ -161,7 +165,7 @@ def polars_table(
                         )
             return df
 
-        _wrapper = _set_table_metadata_to_function(
+        _set_table_metadata_to_function(
             _wrapper,
             order=order,
             join=join,
@@ -178,7 +182,9 @@ def polars_table(
 polars_optional_table = partial(polars_table, is_optional=True)
 
 
-def prepare_input(table_name: str):
+def prepare_input(
+    table_name: str,
+) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
     """Use the decorated method's returned DataFrame as the input named table_name.
 
     Method parameters name raw input tables from the current execute() call.
@@ -195,8 +201,8 @@ def prepare_input(table_name: str):
     For a class method, place @classmethod above @prepare_input(...).
     """
 
-    def decorator(func: Callable[..., pl.DataFrame]) -> Callable:
-        func = _set_prepare_metadata_to_function(
+    def decorator(func: Callable[P, pl.DataFrame]) -> Callable[P, pl.DataFrame]:
+        _set_prepare_metadata_to_function(
             func,
             target=table_name,
         )
@@ -205,12 +211,12 @@ def prepare_input(table_name: str):
     return decorator
 
 
-def validate_raw_inputs(func: Callable[..., None]):
+def validate_raw_inputs(func: Callable[P, None]) -> Callable[P, None]:
     """Check raw input DataFrames before preparation and table execution.
 
     Name each input to check as a method parameter. Treat the supplied frames
     as read-only. Return None on success and raise an exception to stop the run.
     For a class method, place @classmethod above @validate_raw_inputs.
     """
-    func = _set_validate_metadata_to_function(func)
+    _set_validate_metadata_to_function(func)
     return func

@@ -7,9 +7,11 @@ import inspect
 from logging import getLogger
 from typing import Annotated
 from typing import ClassVar
+from typing import Literal
 from typing import get_args
 from typing import get_origin
 from typing import get_type_hints
+from typing import overload
 
 import polars as pl
 
@@ -48,14 +50,17 @@ class DataHub:
 
     Define a pipeline by subclassing DataHub or an existing hub. Mark one required input
     with ``Annotated[pl.DataFrame, Root(...)]`` to select the base for joins.
-    Mark other required inputs with ``Input(...)``. Each decorated method receives
+    Mark other required inputs with ``Input(...)``. Each processing method receives
     tables by parameter name and runs in the order set by its ``@polars_table``
     decorator. The class keyword ``metadata`` describes the final output.
 
-    Create the hub without data, then pass the inputs for each run to
-    ``execute()``. A parent pipeline can pass an intermediate DataFrame as
-    the named root of a child hub. Raw-input validators run before input
-    preparation. Table methods receive the prepared DataFrames.
+    Use ``@fixed_table("name")`` to load an input on each run or
+    ``@fixed_table("name", cache=True)`` to load it once per hub instance.
+    Each field can have one getter, including inherited getters.
+    Pass the remaining inputs to ``execute()`` on each run.
+    A parent pipeline can pass an intermediate DataFrame as the named root of
+    a child hub. Raw-input validators run before input preparation. Table
+    methods receive the prepared DataFrames.
 
     Examples
     --------
@@ -83,9 +88,14 @@ class DataHub:
 
     metadata: ClassVar[TableMetadata | None] = None
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
+    _fixed_tables: ClassVar[dict[str, str]] = {}
+    _fixed_table_cache: dict[str, pl.DataFrame]
+    tables: dict[str, DataNode | EmptyDataNode]
+    table_order: TableExecutionOrders
 
-    def __init__(self):
-        self.tables: dict[str, DataNode | EmptyDataNode] = {}
+    def __init__(self) -> None:
+        self._fixed_table_cache = {}
+        self.tables = {}
         self.table_order = self.registered_tables_order.copy()
 
     def __init_subclass__(
@@ -96,78 +106,86 @@ class DataHub:
     ):
         """Collect this pipeline's input declarations and decorated table methods.
 
-        Raises TypeError for multiple DataHub parents and ValueError
-        for multiple input markers on one field, multiple root fields,
-        input names conflicting with processing methods, or multiple prepare
-        hooks targeting one input.
+        Raises TypeError for multiple DataHub parents or an invalid fixed table
+        target. Raises ValueError for conflicting declarations, multiple roots,
+        or multiple getters or prepare hooks targeting the same input.
         """
         super().__init_subclass__(**kwargs)
-        parent = cls._validate_table_inheritance()
-        if not isinstance(metadata, _Unset):
-            cls.metadata = metadata
-
-        hints = get_type_hints(cls, include_extras=True)
-
-        definitions: dict[str, InputDefinition] = {}
-        root_name: str | None = None
-        for name, annotation in hints.items():
-            if get_origin(annotation) is not Annotated:
-                continue
-
-            dtype, *extras = get_args(annotation)
-            markers = [extra for extra in extras if isinstance(extra, Input)]
-            if len(markers) >= 2:
-                raise ValueError(
-                    f"{cls.__name__}.{name} has multiple input markers. "
-                    "Use a single Input or Root marker."
-                )
-            for extra in markers:
-                if isinstance(extra, Root):
-                    if root_name is not None:
-                        raise ValueError(
-                            f"{cls.__name__} has two Root fields ('{root_name}' and '{name}'). "
-                            "Only one field can be marked as Root."
-                        )
-                    root_name = name
-                definitions[name] = {"dtype": dtype, "marker": extra}
-
-        cls.input_tables = definitions
-
-        cls.table_join_info = {}
-        cls.table_join_keys = {}
-        cls.registered_tables_order = {}
-
-        # get annotated functions
         (
             table_join_info,
             table_join_keys,
             table_order,
-            prepare_functions,
-            validate_functions,
-        ) = cls._get_decorators()
+            cls.prepare_functions,
+            cls.validate_functions,
+            cls._fixed_tables,
+        ) = DataHub._get_decorators(cls)
+
+        reserved = vars(DataHub).keys() | DataHub.__annotations__.keys()
+        if conflicts := reserved.intersection(cls._fixed_tables.values()):
+            raise ValueError(f"Fixed getters conflict with DataHub members: {sorted(conflicts)}")
+
+        parent = cls._validate_table_inheritance()
+        if not isinstance(metadata, _Unset):
+            cls.metadata = metadata
+
+        cls.input_tables = cls._collect_inputs()
 
         if conflicts := cls.input_tables.keys() & table_order.keys():
             raise ValueError(f"Input tables conflict with processing methods: {sorted(conflicts)}")
 
-        cls.table_join_info.update(table_join_info)
-        cls.table_join_keys.update(table_join_keys)
+        cls.table_join_info = table_join_info
+        cls.table_join_keys = table_join_keys
         inherited = parent.registered_tables_order
         offset = max(inherited.values(), default=-1) + 1
-        cls.registered_tables_order.update(inherited)
+        cls.registered_tables_order = inherited.copy()
         cls.registered_tables_order.update(
             {name: offset + order for name, order in table_order.items() if name not in inherited}
         )
-        cls.prepare_functions = prepare_functions
-        cls.validate_functions = validate_functions
+
+    @classmethod
+    def _collect_inputs(cls) -> dict[str, InputDefinition]:
+        """Resolve local and inherited input fields and check fixed table targets.
+
+        The field annotation defines the input's role and metadata. Every fixed
+        table getter must target a declared Polars DataFrame field.
+        """
+        hints = get_type_hints(cls, include_extras=True)
+        definitions: dict[str, InputDefinition] = {}
+        for name, annotation in hints.items():
+            if get_origin(annotation) is not Annotated:
+                continue
+            dtype, *extras = get_args(annotation)
+            markers = [extra for extra in extras if isinstance(extra, Input)]
+            if len(markers) > 1:
+                raise ValueError(
+                    f"{cls.__name__}.{name} has multiple input markers. "
+                    "Use a single Input or Root marker."
+                )
+            if markers:
+                definitions[name] = {"dtype": dtype, "marker": markers[0]}
+
+        for name, getter in cls._fixed_tables.items():
+            if name not in definitions or definitions[name]["dtype"] is not pl.DataFrame:
+                raise TypeError(
+                    f"{cls.__name__}.{getter} targets {name!r}. "
+                    f"Declare {name} as Annotated[pl.DataFrame, Root(...)] "
+                    "or Annotated[pl.DataFrame, Input(...)]."
+                )
+        roots = [name for name, item in definitions.items() if isinstance(item["marker"], Root)]
+        if len(roots) > 1:
+            raise ValueError(f"{cls.__name__} can have only one Root. Found {roots}.")
+        return definitions
 
     @classmethod
     def _validate_table_inheritance(cls) -> type[DataHub]:
+        """Find the single hub parent and reject overrides of its pipeline methods."""
         parents = [base for base in cls.__bases__ if issubclass(base, DataHub)]
         if len(parents) != 1:
             raise TypeError(f"{cls.__name__} must have a single DataHub parent.")
         parent = parents[0]
         inherited_methods = (
             *parent.registered_tables_order,
+            *parent._fixed_tables.values(),
             *getattr(parent, "validate_functions", ()),
             *getattr(parent, "prepare_functions", {}).values(),
         )
@@ -195,7 +213,7 @@ class DataHub:
         """Return positional DataNodes in order, preserving their join settings.
 
         Raises TypeError for a non-node argument or ValueError for an unsupported
-        join or a node named after the root, which must be a keyword DataFrame.
+        join or a node named after the root.
         """
         input_data_node = []
         for data_node in tables:
@@ -207,9 +225,7 @@ class DataHub:
 
         for node in input_data_node:
             if node.name == self.get_root_table_name():
-                raise ValueError(
-                    f"Pass the root table '{node.name}' as a named DataFrame argument."
-                )
+                raise ValueError(f"Cannot pass the root table '{node.name}' as a DataNode.")
         return input_data_node
 
     @staticmethod
@@ -235,32 +251,26 @@ class DataHub:
 
         return list_table_order
 
-    @classmethod
+    @staticmethod
     def _get_decorators(
-        cls,
+        hub: type[DataHub],
     ) -> tuple[
         TableJoinMethod,
         TableJoinKeys,
         TableExecutionOrders,
         PrepareFunctions,
         ValidateFunctions,
+        dict[str, str],
     ]:
-        """Collect join settings, execution orders, prepare targets and raw validators."""
-        # tables
+        """Collect processing steps, input hooks and fixed table methods."""
         table_join_info = {}
         table_join_keys = {}
         table_order = {}
-
-        # prepare inputs
         prepare_input_fn: PrepareFunctions = {}
-
-        # validate inputs
         validate_input_fn_list = []
+        fixed_tables: dict[str, str] = {}
 
-        for member in inspect.getmembers(cls):
-            function_name = member[0]
-            function = member[1]
-            # annotated function has table_process_order
+        for function_name, function in inspect.getmembers(hub):
             pytred_meta = getattr(function, "__pytred_meta__", None)
             if pytred_meta is None:
                 continue
@@ -271,17 +281,26 @@ class DataHub:
                 if keys := pytred_meta.get("keys", None):
                     table_join_keys[function_name] = keys
 
-            if pytred_meta["meta_type"] == "prepare":
+            elif pytred_meta["meta_type"] == "fixed":
+                target = pytred_meta["target"]
+                if target in fixed_tables:
+                    raise ValueError(
+                        f"{hub.__name__} defines two fixed tables for {target!r}: "
+                        f"{fixed_tables[target]} and {function_name}."
+                    )
+                fixed_tables[target] = function_name
+
+            elif pytred_meta["meta_type"] == "prepare":
                 target = pytred_meta["target"]
                 if target in prepare_input_fn:
                     previous = prepare_input_fn[target]
                     raise ValueError(
-                        f"{cls.__name__} defines two prepare hooks for {target!r}: "
+                        f"{hub.__name__} defines two prepare hooks for {target!r}: "
                         f"{previous} and {function_name}. Combine them into one method."
                     )
                 prepare_input_fn[target] = function_name
 
-            if pytred_meta["meta_type"] == "validate":
+            elif pytred_meta["meta_type"] == "validate":
                 validate_input_fn_list.append(function_name)
 
         return (
@@ -290,6 +309,7 @@ class DataHub:
             table_order,
             prepare_input_fn,
             validate_input_fn_list,
+            fixed_tables,
         )
 
     def get_root_table_name(self) -> str:
@@ -347,8 +367,8 @@ class DataHub:
         filter : pl.Expr, optional
             Filter applied after all joins and post_step().
         **named_tables : pl.DataFrame
-            Supply the root by its declared name. All declared inputs are required
-            on every run. Additional named DataFrames can supply dependencies.
+            Supply each input that has no fixed table, passing the root by keyword.
+            Additional named DataFrames can supply dependencies.
 
         Returns
         -------
@@ -362,38 +382,40 @@ class DataHub:
             A positional input is not a DataNode or a named input is not a DataFrame.
         ValueError
             A declared input is missing, an input name is supplied more than
-            once, or a positional DataNode has the root's name.
+            once (including a fixed table), or a positional DataNode has the root's name.
+        InvalidReturnValueError
+            A fixed table getter did not return a Polars DataFrame.
         TableNotFoundError
             A required processing method depends on unregistered or skipped tables.
 
         Notes
         -----
-        Each call clears the previous run, registers inputs, and runs all raw
-        validators. Prepare hooks read those inputs and their replacements are
-        applied together before the table methods run. A validation or preparation
-        error stops the run with the registered inputs still available via get().
-        If a table method fails, get() also exposes completed intermediate tables.
+        Each call clears previous results and registers all inputs, including
+        fixed tables. Cached getters retain the raw frame across runs. Raw
+        validators run on every batch, then prepare hooks read the inputs.
+        Their replacements are applied together before the table methods run.
+        If validation or preparation fails, the run stops and `get()` still
+        exposes the registered inputs. If a table method fails, `get()` also
+        exposes completed intermediate tables.
         """
         # initialize
         self.tables = {}
         self.table_order = {}
 
-        # parse additional tables
-        input_tables: list[DataNode] = []
-        # tables of positional arguments
-        if len(tables) >= 1:
-            data_nodes = self.validate_tables_is_node(*tables)
-            input_tables += data_nodes
-
-        # tables of keyword arguments
-        if len(named_tables) >= 1:
-            input_tables += self.parse_tables_to_node(**named_tables)
-
+        input_tables = self.validate_tables_is_node(*tables)
+        input_tables.extend(self.parse_tables_to_node(**named_tables))
         provided_names = {node.name for node in input_tables}
-        missing_names = set(self.input_tables) - provided_names
+        if conflicts := provided_names & self._fixed_tables.keys():
+            names = ", ".join(sorted(conflicts))
+            raise ValueError(f"Cannot supply fixed tables to execute(): {names}")
+        missing_names = self.input_tables.keys() - provided_names - self._fixed_tables.keys()
         if missing_names:
             names = ", ".join(sorted(missing_names))
             raise ValueError(f"Missing required input tables: {names}")
+
+        if self._fixed_tables:
+            fixed = {name: getattr(self, getter)() for name, getter in self._fixed_tables.items()}
+            input_tables.extend(self.parse_tables_to_node(**fixed))
 
         # User defined tables
         self.table_order.update(self.registered_tables_order)
@@ -603,13 +625,26 @@ class DataHub:
         """
         return df
 
-    def get(self, table_name: str) -> DataNode | EmptyDataNode:
+    @overload
+    def get(self, table_name: str, *, allow_skipped: Literal[False]) -> DataNode: ...
+
+    @overload
+    def get(
+        self, table_name: str, *, allow_skipped: Literal[True] = True
+    ) -> DataNode | EmptyDataNode: ...
+
+    @overload
+    def get(self, table_name: str, *, allow_skipped: bool) -> DataNode | EmptyDataNode: ...
+
+    def get(self, table_name: str, *, allow_skipped: bool = True) -> DataNode | EmptyDataNode:
         """Look up an input or intermediate table from the current run by name.
 
         Parameters
         ----------
         table_name : str
             Input name or decorated processing method name.
+        allow_skipped : bool, default True
+            Return a placeholder for a skipped step. Set False to require a DataNode.
 
         Returns
         -------
@@ -621,13 +656,18 @@ class DataHub:
         KeyError
             The name is not registered in this run, including before the first
             execution.
+        TableNotFoundError
+            The table was skipped and allow_skipped is False.
         """
         try:
-            return self.tables[table_name]
+            node = self.tables[table_name]
         except KeyError as err:
             raise KeyError(
                 f"table '{table_name}' is not found: Current table list {self.tables.keys()}."
             ) from err
+        if not allow_skipped and isinstance(node, EmptyDataNode):
+            raise TableNotFoundError(f"table '{table_name}' was skipped.")
+        return node
 
     def _repr_html_(self):
         """Display a self-contained graph snapshot without running the pipeline."""
