@@ -31,6 +31,7 @@ from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
 from pytred.decorators.polars import validate_table_keys
+from pytred.decorators.polars import validate_unique_keys
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
@@ -648,6 +649,10 @@ class DataHub:
     def _run_table(
         self, name: str, arguments: list[str], validator: SchemaValidator | None
     ) -> pl.DataFrame:
+        """Call ``name`` with tables in ``arguments`` order and return its checked output.
+
+        When supplied, ``validator`` applies Pandera schemas to arguments and the result.
+        """
         method = getattr(self, name)
         inputs = []
         location = f"{type(self).__name__}.{name}"
@@ -662,7 +667,9 @@ class DataHub:
             result = validator.validate(result, schema, f"{location} return value")
             # Coercion can turn distinct keys such as "1" and "01" into duplicates.
             if keys := get_metadata(method, "keys"):
-                validate_table_keys(result, keys, get_metadata(method, "is_validate_unique"), name)
+                validate_table_keys(result, keys, name)
+            for unique_keys in getattr(method, "__pytred_unique_keys__", ()):
+                validate_unique_keys(result, unique_keys, name)
         return result
 
     def create_tables(self):

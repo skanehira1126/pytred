@@ -44,25 +44,22 @@ def _validate_signature(keys: tuple[str, ...], join: PolarsJoinMethod | None):
 
 
 def _set_table_metadata_to_function(
-    wrapper,
+    wrapper: Callable[P, Frame],
     order: int | None,
     join: PolarsJoinMethod | None,
     keys: tuple[str, ...],
     is_optional: bool,
-    is_validate_unique: bool,
     metadata: TableMetadata | None = None,
-):
-    wrapper.__pytred_meta__ = {
+) -> None:
+    """Record the order, join, keys, optional flag and metadata on the table wrapper."""
+    vars(wrapper)["__pytred_meta__"] = {
         "meta_type": "table",
         "table_process_order": order,
         "join": join,
         "keys": None if (len(keys) == 0 or keys[0] is None) else keys,
         "is_optional": is_optional,
-        "is_validate_unique": is_validate_unique,
         "metadata": metadata,
     }
-
-    return wrapper
 
 
 def _set_prepare_metadata_to_function(
@@ -84,17 +81,80 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
-def validate_table_keys(
-    df: pl.DataFrame, keys: Sequence[str], is_validate_unique: bool, name: str
-) -> None:
-    if not set(keys).issubset(df.columns):
+def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
+    """Check that method ``name`` returned a DataFrame ``df`` with all columns in ``keys``.
+
+    Raise InvalidReturnValueError for other return types and ValueError for missing keys.
+    """
+    if not isinstance(df, pl.DataFrame):
+        raise InvalidReturnValueError(f"{name} must return a Polars DataFrame, got {type(df)}.")
+    if keys and not set(keys).issubset(df.columns):
         raise ValueError(
             f"Expected keys not found in DataFrame columns: expected {keys}, found {df.columns}."
         )
-    if is_validate_unique and len(df.unique(subset=keys)) != len(df):
+
+
+def validate_unique_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
+    """Raise DuplicatedError if the output ``df`` of ``name`` repeats a combination of ``keys``."""
+    validate_table_keys(df, keys, name)
+    if df.n_unique(subset=keys) != df.height:
         raise DuplicatedError(
             f"There are duplicate values based on the specified keys {keys} returned by {name}."
         )
+
+
+def validate_unique(
+    key: str, *other_keys: str
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
+    """Require unique key combinations in the returned DataFrame.
+
+    Use ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above or
+    below a table decorator. The check applies to the method output, including
+    intermediate tables, independently of any join. During execution, DataHub
+    repeats the check after validating a return schema with Pandera.
+
+    Parameters
+    ----------
+    key : str
+        First output column to check.
+    other_keys : str
+        Additional columns that form a composite key with the first.
+
+    Returns
+    -------
+    Callable
+        A decorator that preserves the method signature and returns its frame unchanged.
+
+    Raises
+    ------
+    TypeError
+        Provide one or more column names as strings.
+    InvalidReturnValueError
+        The method returned something other than a Polars DataFrame.
+    ValueError
+        A specified column is missing from the returned DataFrame.
+    DuplicatedError
+        More than one output row has the same key.
+    """
+    keys = (key, *other_keys)
+    if not all(isinstance(column, str) for column in keys):
+        raise TypeError("Use @validate_unique with output column names.")
+
+    def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
+        """Wrap ``func`` and retain its output keys for validation after schema conversion."""
+
+        @wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+            """Return the checked result of calling the method with ``args`` and ``kwargs``."""
+            frame = func(*args, **kwargs)
+            validate_unique_keys(frame, keys, func.__name__)
+            return frame
+
+        checks = getattr(func, "__pytred_unique_keys__", ())
+        vars(wrapper)["__pytred_unique_keys__"] = (*checks, keys)
+        return wrapper
+
+    return decorator
 
 
 @overload
@@ -102,7 +162,6 @@ def polars_table(
     order: int,
     *keys: str,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
 ) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
@@ -112,7 +171,6 @@ def polars_table(
 def polars_table(
     *keys: str,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
 ) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
@@ -122,7 +180,6 @@ def polars_table(
     *keys,
     order: int | None = None,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
 ) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
@@ -138,12 +195,11 @@ def polars_table(
         Use `@polars_table()` or `@polars_table("id", join="left")` to omit it.
     keys : str
         Join column names returned by the method. Omit keys for `join=None`
-        and `join="cross"`; other joins require at least one key.
+        and `join="cross"`. Other joins require at least one key. Repeated
+        keys are allowed. Use `@validate_unique("id")` to reject duplicates.
     join : PolarsJoinMethod or None, optional
         Join strategy for adding the result to the root. `None` keeps it as an
         intermediate table. Use `"full"` for a full outer join.
-    is_validate_unique : bool, default True
-        Check that the returned join keys uniquely identify rows.
     is_optional : bool, default False
         Skip this step if a dependency is missing or was skipped. Declared
         `Input` tables are still required on every run.
@@ -172,40 +228,14 @@ def polars_table(
     _validate_signature(keys, join)
 
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
-        """
-        Wraps a data processing function, injecting additional logic to enforce metadata
-        specifications such as join method and key uniqueness validation.
-
-        Parameters
-        ----------
-        func : Callable[..., pl.DataFrame]
-            The data processing function to be decorated. This function must return
-            a polars.DataFrame.
-
-        Returns
-        -------
-        Callable[..., pl.DataFrame]
-            A wrapped version of the input function that, when called, performs additional checks
-            and operations based on the metadata specified in the decorator.
-
-        Raises
-        ------
-        InvalidReturnValueError
-            If the decorated function does not return a polars.DataFrame
-        DuplicatedError
-            If key uniqueness validation fails.
-        """
+        """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+            """Return the frame from ``func(*args, **kwargs)`` after checking its join columns."""
             df = func(*args, **kwargs)
-            if not isinstance(df, pl.DataFrame):
-                raise InvalidReturnValueError(
-                    f"{func.__name__} must be return polars.DataFrame, not {type(df)}."
-                )
-            if keys:
-                validate_table_keys(df, keys, is_validate_unique, func.__name__)
+            validate_table_keys(df, keys, func.__name__)
             return df
 
         _set_table_metadata_to_function(
@@ -214,7 +244,6 @@ def polars_table(
             join=join,
             keys=keys,
             is_optional=is_optional,
-            is_validate_unique=is_validate_unique,
             metadata=metadata,
         )
 
