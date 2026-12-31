@@ -31,6 +31,7 @@ from pytred._types import Root
 from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
+from pytred.decorators.polars import call_before_schema_validation
 from pytred.decorators.polars import validate_table_keys
 from pytred.decorators.polars import validate_unique_keys
 from pytred.exceptions import InvalidReturnValueError
@@ -616,14 +617,16 @@ class DataHub:
                 frame = validator.validate(frame, schema, f"{location} argument {argument!r}")
             inputs.append(frame)
 
-        result = getattr(self, info.name)(*inputs)
-        if validator and info.schema:
-            result = validator.validate(result, info.schema, f"{location} return value")
-            # Coercion can turn distinct keys such as "1" and "01" into duplicates.
-            if info.keys:
-                validate_table_keys(result, info.keys, info.name)
-            for unique_keys in info.unique_keys:
-                validate_unique_keys(result, unique_keys, info.name)
+        method = getattr(self, info.name)
+        if not validator or info.schema is None:
+            return method(*inputs)
+
+        raw = call_before_schema_validation(method, inputs)
+        result = validator.validate(raw, info.schema, f"{location} return value")
+        if info.keys:
+            validate_table_keys(result, info.keys, info.name)
+        for unique_keys in info.unique_keys:
+            validate_unique_keys(result, unique_keys, info.name)
         return result
 
     def create_tables(self):

@@ -45,7 +45,8 @@ In pytred 1.3.0+, repeated join keys are allowed. Import `validate_unique`
 from `pytred.decorators` and add `@validate_unique("id", "day")` above or below
 the table decorator to reject duplicate output combinations with `DuplicatedError`.
 Choose columns independently of the join, including on intermediate tables.
-The check runs on the returned frame and again after Pandera return validation.
+Each check runs once on the output, after any Pandera return conversion.
+Direct calls check the original output.
 
 For 1.2.0, `is_validate_unique` checks join keys and defaults to `True` on
 `polars_table` and `False` on `table`. When upgrading, remove this argument and

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Sequence
+from contextvars import ContextVar
 from functools import partial
 from functools import wraps
+import inspect
 from logging import getLogger
 from typing import ParamSpec
 from typing import TypeVar
@@ -23,6 +25,7 @@ Frame = TypeVar("Frame", bound=pl.DataFrame)
 
 
 logger = getLogger(__name__)
+_pending_schema: ContextVar[Callable | None] = ContextVar("pending_schema", default=None)
 
 
 def _polars_manual_table(order: int, *keys: str) -> tuple[int, tuple[str, ...]]:
@@ -81,6 +84,21 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
+def call_before_schema_validation(
+    method: Callable[..., Frame], inputs: Sequence[pl.DataFrame]
+) -> Frame:
+    """Call ``method`` with ``inputs`` and return its frame for Pandera to convert.
+
+    Defer only this method's output checks. Other decorated functions called
+    inside the method still validate their own results.
+    """
+    token = _pending_schema.set(inspect.unwrap(method))
+    try:
+        return method(*inputs)
+    finally:
+        _pending_schema.reset(token)
+
+
 def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
     """Check that method ``name`` returned a DataFrame ``df`` with all columns in ``keys``.
 
@@ -110,8 +128,8 @@ def validate_unique(
 
     Use ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above or
     below a table decorator. The check applies to the method output, including
-    intermediate tables, independently of any join. During execution, DataHub
-    repeats the check after validating a return schema with Pandera.
+    intermediate tables, independently of any join. DataHub checks each key
+    once, after any return schema conversion. Direct calls check the raw result.
 
     Parameters
     ----------
@@ -142,12 +160,14 @@ def validate_unique(
 
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
         """Wrap ``func`` and retain its output keys for validation after schema conversion."""
+        original = inspect.unwrap(func)
 
         @wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the checked result of calling the method with ``args`` and ``kwargs``."""
             frame = func(*args, **kwargs)
-            validate_unique_keys(frame, keys, func.__name__)
+            if _pending_schema.get() is not original:
+                validate_unique_keys(frame, keys, func.__name__)
             return frame
 
         checks = getattr(func, "__pytred_unique_keys__", ())
@@ -230,12 +250,14 @@ def polars_table(
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
         """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
+        original = inspect.unwrap(func)
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the frame from ``func(*args, **kwargs)`` after checking its join columns."""
             df = func(*args, **kwargs)
-            validate_table_keys(df, keys, func.__name__)
+            join_keys = () if _pending_schema.get() is original else keys
+            validate_table_keys(df, join_keys, func.__name__)
             return df
 
         _set_table_metadata_to_function(
