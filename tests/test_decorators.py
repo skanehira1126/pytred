@@ -133,11 +133,34 @@ def test_validate_unique_requires_column_names() -> None:
         validate_unique(1)
 
 
+def test_validate_unique_must_go_above_the_table_decorator() -> None:
+    """Reject the reversed order before a table can check unconverted values."""
+    with pytest.raises(ValueError, match="Place @validate_unique above"):
+
+        @polars_table()
+        @validate_unique("id")
+        def result(rows: pl.DataFrame) -> pl.DataFrame:
+            """Return the supplied rows unchanged."""
+            return rows
+
+
+def test_validate_unique_on_its_own() -> None:
+    """A plain function can check its output without a table decorator."""
+
+    @validate_unique("id")
+    def checked_rows(rows: pl.DataFrame) -> pl.DataFrame:
+        """Return rows with a single record per ID."""
+        return rows
+
+    with pytest.raises(DuplicatedError, match="checked_rows"):
+        checked_rows(pl.DataFrame({"id": [1, 1]}))
+
+
 def test_validate_unique_on_intermediate_table() -> None:
     """Check explicitly selected columns even when the result is never joined."""
 
-    @polars_table()
     @validate_unique("code")
+    @polars_table()
     def codes(frame: pl.DataFrame) -> pl.DataFrame:
         """Return the supplied lookup table unchanged."""
         return frame

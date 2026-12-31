@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Sequence
-from contextvars import ContextVar
 from functools import partial
 from functools import wraps
-import inspect
 from logging import getLogger
 from typing import ParamSpec
 from typing import TypeVar
@@ -30,7 +28,6 @@ Frame = TypeVar("Frame", bound=pl.DataFrame)
 
 
 logger = getLogger(__name__)
-_active_table: ContextVar[Callable | None] = ContextVar("active_table", default=None)
 
 
 def _polars_manual_table(order: int, *keys: str) -> tuple[int, tuple[str, ...]]:
@@ -123,24 +120,14 @@ def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> Non
         )
 
 
-def validate_unique_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
-    """Raise DuplicatedError if the output ``df`` of ``name`` repeats a combination of ``keys``."""
-    validate_table_keys(df, keys, name)
-    if df.n_unique(subset=keys) != df.height:
-        raise DuplicatedError(
-            f"There are duplicate values based on the specified keys {keys} returned by {name}."
-        )
-
-
 def validate_unique(
     key: str, *other_keys: str
 ) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
     """Require unique key combinations in the returned DataFrame.
 
-    Use ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above or
-    below a table decorator. The check applies to the method output, including
-    intermediate tables, independently of any join. Each check runs once,
-    after any return schema conversion, including on direct calls.
+    Place ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above
+    the table decorator so the check runs once after any return schema
+    conversion. This also works for intermediate tables and direct calls.
 
     Parameters
     ----------
@@ -170,15 +157,18 @@ def validate_unique(
         raise TypeError("Use @validate_unique with output column names.")
 
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
-        """Wrap ``func`` and retain its output keys for validation after schema conversion."""
-        original = inspect.unwrap(func)
+        """Check the output of ``func`` and record the keys for table inspection."""
 
         @wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the checked result of calling the method with ``args`` and ``kwargs``."""
             frame = func(*args, **kwargs)
-            if _active_table.get() is not original:
-                validate_unique_keys(frame, keys, func.__name__)
+            validate_table_keys(frame, keys, func.__name__)
+            if frame.n_unique(subset=keys) != frame.height:
+                raise DuplicatedError(
+                    f"There are duplicate values based on the specified keys {keys} "
+                    f"returned by {func.__name__}."
+                )
             return frame
 
         checks = getattr(func, "__pytred_unique_keys__", ())
@@ -230,7 +220,8 @@ def polars_table(
     keys : str
         Join column names returned by the method. Omit keys for `join=None`
         and `join="cross"`. Other joins require at least one key. Repeated
-        keys are allowed. Use `@validate_unique("id")` to reject duplicates.
+        keys are allowed. Place `@validate_unique("id")` above this decorator
+        to reject duplicates.
     join : PolarsJoinMethod or None, optional
         Join strategy for adding the result to the root. `None` keeps it as an
         intermediate table. Use `"full"` for a full outer join.
@@ -249,7 +240,8 @@ def polars_table(
     ------
     ValueError
         The order is not a non-negative integer, the join strategy is unknown,
-        or the keys are incompatible with the join strategy.
+        the keys are incompatible with the join strategy, or `@validate_unique`
+        appears below the table decorator.
     """
     if order is not None:
         if keys:
@@ -263,26 +255,21 @@ def polars_table(
 
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
         """Wrap ``func`` as a table method that checks its return type and join columns."""
+        if hasattr(func, "__pytred_unique_keys__"):
+            raise ValueError(
+                f"Place @validate_unique above the table decorator on {func.__name__}."
+            )
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
-        original = inspect.unwrap(func)
-        inner_checks = getattr(func, "__pytred_unique_keys__", ())
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Apply any declared schemas and check the resulting join columns."""
-            # Only defer @validate_unique decorators inside this table's wrapper.
-            token = _active_table.set(original)
-            try:
-                schemas = method_schemas(_wrapper)
-                if schemas:
-                    df = _call_with_schemas(func, schemas, *args, **kwargs)
-                else:
-                    df = func(*args, **kwargs)
-            finally:
-                _active_table.reset(token)
+            schemas = method_schemas(_wrapper)
+            if schemas:
+                df = _call_with_schemas(func, schemas, *args, **kwargs)
+            else:
+                df = func(*args, **kwargs)
             validate_table_keys(df, keys, func.__name__)
-            for columns in inner_checks:
-                validate_unique_keys(df, columns, func.__name__)
             return df
 
         _set_table_metadata_to_function(

@@ -110,11 +110,12 @@ The error names the boundary and model. Its `__cause__` holds the original
 error. The joined output is outside the scope of these checks.
 
 When a method declares a return schema, Pandera validates and converts the result
-first. Pytred then checks the join columns and runs each
-[`@validate_unique`](pipelines.md#check-output-uniqueness) check once, in either
-decorator order. For example, `"1"` and `"01"` both become `1` when converted to
-integers, so `@validate_unique("id")` rejects that result. With `pl.DataFrame`
-or no return annotation, the same key checks apply to the original output.
+first. Pytred then checks the join columns. Place
+[`@validate_unique`](pipelines.md#check-output-uniqueness) above `@polars_table`
+to check the converted output once. For example, `"1"` and `"01"` both become
+`1` when converted to integers, so `@validate_unique("id")` rejects that result.
+With `pl.DataFrame` or no return annotation, the same key checks apply to the
+original output.
 
 The fixed-table cache retains the raw frame.
 Within one run, pytred reuses the validated result for the same frame

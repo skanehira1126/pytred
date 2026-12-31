@@ -337,7 +337,7 @@ def test_coerced_keys_can_repeat_without_validate_unique() -> None:
 
 
 def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Count one scan per constraint on the converted output, in either decorator order."""
+    """Count one scan per constraint on the converted output."""
     checks = []
     n_unique = pl.DataFrame.n_unique
 
@@ -353,8 +353,8 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
 
         @classmethod
         @validate_unique("code")
-        @polars_table()
         @validate_unique("id")
+        @polars_table()
         def codes(cls, rows: pl.DataFrame) -> DataFrame[Ids]:
             """Return rows for conversion to integer IDs."""
             return rows
@@ -374,18 +374,14 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
     assert checks == [(pl.Int64, ("id",))]
 
 
-@pytest.mark.parametrize("unique_first", [False, True], ids=["table-above", "unique-above"])
-def test_output_checks_follow_conversion_in_either_decorator_order(unique_first: bool) -> None:
+def test_output_checks_follow_conversion() -> None:
     """Both call paths convert IDs, check join columns, then check uniqueness."""
-    unique = validate_unique("id")
-    table = polars_table("code", join="left")
-    outer, inner = (unique, table) if unique_first else (table, unique)
 
     class Hub(RowsHub):
         """Require integer IDs in the registered result."""
 
-        @outer
-        @inner
+        @validate_unique("id")
+        @polars_table("code", join="left")
         def lookup(self, rows: pl.DataFrame) -> DataFrame[Ids]:
             """Return raw rows for ID conversion."""
             return rows
@@ -398,26 +394,6 @@ def test_output_checks_follow_conversion_in_either_decorator_order(unique_first:
             call(rows=pl.DataFrame({"id": ["1", "01"]}))
         with pytest.raises(DuplicatedError, match="lookup"):
             call(rows=pl.DataFrame({"id": ["1", "01"], "code": ["A", "B"]}))
-
-
-def test_nested_function_still_checks_its_own_output() -> None:
-    """Deferring the table check must not suppress an independent helper's validation."""
-
-    @validate_unique("id")
-    def checked_rows(rows: pl.DataFrame) -> pl.DataFrame:
-        """Return rows with a single record per ID."""
-        return rows
-
-    class Hub(RowsHub):
-        """Apply a return schema to just the selected row."""
-
-        @polars_table()
-        def lookup(self, rows: pl.DataFrame) -> DataFrame[Ids]:
-            """Pass rows through the decorated helper before selecting one row."""
-            return checked_rows(rows).head(1)
-
-    with pytest.raises(DuplicatedError, match="checked_rows"):
-        Hub().execute(rows=pl.DataFrame({"id": [1, 1]}))
 
 
 def test_skipped_steps_and_order_only_constraints_do_not_validate_arguments():
