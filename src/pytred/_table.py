@@ -24,6 +24,11 @@ if sys.version_info >= (3, 14):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _TableInfo:
+    """A table definition with separate join keys and output uniqueness constraints.
+
+    Each tuple in ``unique_keys`` lists the columns checked by one ``@validate_unique``.
+    """
+
     name: str
     kind: Literal["root", "input", "process"]
     metadata: TableMetadata | None
@@ -36,7 +41,7 @@ class _TableInfo:
     join: PolarsJoinMethod | None = None
     keys: tuple[str, ...] | None = None
     is_optional: bool = False
-    is_validate_unique: bool = False
+    unique_keys: tuple[tuple[str, ...], ...] = ()
 
     @classmethod
     def from_input(
@@ -53,6 +58,10 @@ class _TableInfo:
 
     @classmethod
     def from_method(cls, name: str, method: Callable, owner: type, meta: dict) -> "_TableInfo":
+        """Build the definition for ``name`` from ``method`` and its decorator settings ``meta``.
+
+        Resolve annotations in the namespace of the declaring class ``owner``.
+        """
         # The class name is not bound in the module until __init_subclass__ returns.
         namespace = {**vars(owner), owner.__name__: owner}
         original = inspect.unwrap(method)
@@ -77,5 +86,5 @@ class _TableInfo:
             join=meta["join"],
             keys=meta["keys"],
             is_optional=meta["is_optional"],
-            is_validate_unique=meta["is_validate_unique"],
+            unique_keys=getattr(method, "__pytred_unique_keys__", ()),
         )

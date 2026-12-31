@@ -79,7 +79,8 @@ assert hub.get("racer_stats").table.rows() == [(9, 3.0)]
 fixed tables. Define models at module scope so deferred annotations can
 resolve them when the hub class is defined. `cast` tells the type checker
 which model a Polars operation returns. It performs no conversion or checks.
-Pandera validation is off by default. The usual join key checks still run.
+Pandera validation is off by default. Join columns must still exist and
+[`@validate_unique`](pipelines.md#check-output-uniqueness) still checks method outputs.
 
 ## Enable runtime checks
 
@@ -114,7 +115,12 @@ raises `SchemaValidationError` at that return value. `features` never runs.
 The error names the boundary and model. Its `__cause__` holds the original
 error. The joined output is outside the scope of these checks.
 
-Pandera may coerce columns. The fixed-table cache retains the raw frame.
+After Pandera validates a return value, pytred checks the join columns and
+any `@validate_unique` columns again. For example, `"1"` and `"01"` both
+become `1` when converted to integers, so `@validate_unique("id")` rejects
+that result before registration.
+
+The fixed-table cache retains the raw frame.
 Within one run, pytred reuses the validated result for the same frame
 object and model. Treat frames as read-only. A replacement frame, a different
 model or the next run triggers a fresh check. Skipped steps and direct

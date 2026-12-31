@@ -15,6 +15,7 @@ from pytred._types import Root
 from pytred.data_node import EmptyDataNode
 from pytred.decorators import fixed_table
 from pytred.decorators import polars_table
+from pytred.decorators import validate_unique
 from pytred.decorators.polars import polars_optional_table
 from pytred.decorators.polars import prepare_input
 from pytred.exceptions import DuplicatedError
@@ -207,8 +208,11 @@ def test_invalid_return_is_not_registered_or_sent_to_consumers():
         hub.get("racer_stats")
 
 
-def test_validation_is_optional_but_key_checks_still_apply():
+def test_validation_is_optional_but_key_checks_still_apply() -> None:
+    """Disabling schema validation preserves explicit uniqueness and key presence checks."""
+
     class AnnotatedHub(RowsHub):
+        @validate_unique("id")
         @polars_table("id", join="left")
         def result(self, rows: DataFrame[Racer]) -> DataFrame[Stats]:
             return rows
@@ -303,10 +307,14 @@ def test_argument_coercion_is_local_and_does_not_replace_producer_result():
     assert hub.get("source").table.item() == "2"
 
 
-def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion():
+def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion() -> None:
+    """Coercing two distinct strings to the same integer violates a unique key."""
+
     class Hub(RowsHub, validate_schemas=True):
+        @validate_unique("id")
         @polars_table("id", join="left")
-        def joined(self, source) -> DataFrame[Ids]:
+        def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
+            """Return source for conversion to integer IDs."""
             return source
 
     hub = Hub()
@@ -316,6 +324,40 @@ def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion():
     assert hub.get("joined").table["id"].item() == 1
     with pytest.raises(DuplicatedError):
         hub.execute(rows=rows, source=pl.DataFrame({"id": ["1", "01"]}))
+    with pytest.raises(KeyError):
+        hub.get("joined")
+
+
+def test_coerced_keys_can_repeat_without_validate_unique() -> None:
+    """A one-to-many join preserves rows whose keys collide after schema conversion."""
+
+    class Hub(RowsHub, validate_schemas=True):
+        @polars_table("id", join="left")
+        def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
+            """Return source for conversion to integer IDs."""
+            return source
+
+    result = Hub().execute(
+        rows=pl.DataFrame({"id": [1]}), source=pl.DataFrame({"id": ["1", "01"]})
+    )
+    assert result.rows() == [(1,), (1,)]
+
+
+def test_validate_unique_after_coercion_without_a_join() -> None:
+    """Recheck each independent constraint on a converted intermediate result."""
+
+    class Hub(RowsHub, validate_schemas=True):
+        """Convert the ID while keeping a second unique column."""
+
+        @validate_unique("code")
+        @polars_table()
+        @validate_unique("id")
+        def codes(self, rows: pl.DataFrame) -> DataFrame[Ids]:
+            """Return rows for conversion to integer IDs."""
+            return rows
+
+    with pytest.raises(DuplicatedError, match="codes"):
+        Hub().execute(rows=pl.DataFrame({"id": ["1", "01"], "code": ["A", "B"]}))
 
 
 def test_skipped_steps_and_order_only_constraints_do_not_validate_arguments():

@@ -11,6 +11,7 @@ from pytred import DataNode
 from pytred.data_node import EmptyDataNode
 from pytred.decorators import polars_table
 from pytred.decorators import table
+from pytred.decorators import validate_unique
 from pytred.decorators.polars import polars_optional_table
 from pytred.decorators.polars import prepare_input
 from pytred.decorators.polars import validate_raw_inputs
@@ -30,9 +31,11 @@ class TypedHub(DataHub):
         return cast(DataFrame[Stats], rows.select(average=pl.col("score").mean()))
 
     @polars_table()
+    @validate_unique("average")
     def report(self, average: DataFrame[Stats]) -> DataFrame[Stats]:
         return average
 
+    @validate_unique("id", "day")
     @polars_table("id", "day", join="left")
     def automatic(self, rows: pl.DataFrame) -> pl.DataFrame:
         return rows

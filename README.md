@@ -68,6 +68,11 @@ For a full outer join, use `join="full"` with a decorator or a `DataNode`.
 Migrate existing `join="outer"` declarations to `join="full"`. pytred 1.3.0+
 installs Polars 1.20+ and Pandera 0.34+ with its Polars integration.
 
+**Upgrading to 1.3.0** — Table decorators now allow repeated join keys.
+Remove `is_validate_unique`. To keep checking uniqueness, add
+[`@validate_unique("id")`](docs/guides/pipelines.md#check-output-uniqueness)
+with the columns that identify each row of the method's output.
+
 Each call clears the previous run's tables. After execution,
 `hub.get("totals").table` returns the intermediate result. After a processing
 error, `get()` can inspect tables already registered in that run. To compose
