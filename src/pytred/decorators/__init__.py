@@ -41,8 +41,8 @@ def table(
     Returns
     -------
     Callable
-        A table decorator that allows repeated keys. Add `@validate_unique("id")`
-        to check the output of the decorated method.
+        A table decorator that allows repeated keys. Place `@validate_unique("id")`
+        above this decorator to check the output of the method.
     """
 
     if engine != "polars":

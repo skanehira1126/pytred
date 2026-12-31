@@ -71,7 +71,7 @@ installs Polars 1.20+ and Pandera 0.34+ with its Polars integration.
 **Upgrading to 1.3.0** — Table decorators now allow repeated join keys.
 Remove `is_validate_unique`. To keep checking uniqueness, add
 [`@validate_unique("id")`](docs/guides/pipelines.md#check-output-uniqueness)
-with the columns that identify each row of the method's output.
+above the table decorator with the columns that identify each output row.
 
 Each call clears the previous run's tables. After execution,
 `hub.get("totals").table` returns the intermediate result. After a processing

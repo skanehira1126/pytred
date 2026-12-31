@@ -213,11 +213,15 @@ orders = pl.DataFrame({"id": [1, 1, 1], "day": [1, 1, 2], "amount": [2, 3, 7]})
 assert daily_totals(orders).sort("day").rows() == [(1, 1, 5), (1, 2, 7)]
 ```
 
-The check also works with `@polars_table()` on intermediate results. Either
-decorator can go first. To require two columns to be unique individually,
-apply `@validate_unique` once per column. A missing column raises `ValueError` and a repeated
-combination raises `DuplicatedError`. Inputs and the final joined result are
-outside the scope of this check.
+Place `@validate_unique` **above** the table decorator so it checks the output
+after any Pandera conversion. Reversing the decorators raises `ValueError`
+when Python defines the method. The same rule applies to intermediate tables,
+optional tables and the generic `@table` decorator.
+
+To require two columns to be unique individually, stack one `@validate_unique`
+per column above the table decorator. A missing column raises `ValueError` and
+a repeated combination raises `DuplicatedError`. Inputs and the final joined
+result are outside the scope of this check.
 
 **Migrating from 1.2.0** — Remove `is_validate_unique` from table decorators.
 To preserve the previous default for `@polars_table` and `@polars_optional_table`,
