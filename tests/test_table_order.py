@@ -85,29 +85,35 @@ def test_insert_a_step_without_renumbering_or_adding_data_dependencies():
     assert [n["table"] for n in elements if n["kind"] == "join-step"] == ["features"]
 
 
-def test_automatic_branches_run_once_and_join_in_stable_name_order():
+def test_automatic_order_runs_ready_steps_before_their_dependents():
     calls = []
 
-    class Hub(RowsHub):
-        @polars_table()
-        def combined(self, a, z):
-            calls.append("combined")
-            return a.join(z, on="id")
-
-        @polars_table("id", join="left")
-        def z(self, rows):
-            calls.append("z")
-            return rows.with_columns(value=2)
-
+    class Parent(RowsHub):
         @classmethod
         @polars_table("id", join="left")
         def a(cls, rows):
             calls.append("a")
             return rows.with_columns(value=1)
 
+        @polars_table()
+        def doubled(self, a):
+            calls.append("doubled")
+            return a.with_columns(value=pl.col("value") * 2)
+
+    class Hub(Parent):
+        @polars_table()
+        def combined(self, doubled, z):
+            calls.append("combined")
+            return doubled.join(z, on="id")
+
+        @polars_table("id", join="left")
+        def z(self, rows):
+            calls.append("z")
+            return rows.with_columns(value=2)
+
     hub = Hub()
     output = hub.execute(rows=pl.DataFrame({"id": [1]}))
-    assert calls == ["a", "z", "combined"]
+    assert calls == ["a", "z", "doubled", "combined"]
     assert output.columns == ["id", "value", "value_z"]
     assert output.rows() == [(1, 1, 2)]
 
@@ -206,13 +212,17 @@ def test_parent_omission_resolves_child_dependencies_without_loading_inputs():
         def parent(self, source):
             return source
 
-    class Child(Parent):
         @polars_table(10)
+        def start(self, rows):
+            return rows
+
+    class Child(Parent):
+        @polars_table(0)
         def source(self, rows):
             return rows
 
-    assert Parent.registered_tables_order == {"parent": 0}
-    assert Child.registered_tables_order == {"source": 0, "parent": 1}
+    assert Parent.registered_tables_order == {"parent": 0, "start": 1}
+    assert Child.registered_tables_order == {"start": 0, "source": 1, "parent": 2}
     assert get_metadata(Parent.parent, "table_process_order") is None
 
 

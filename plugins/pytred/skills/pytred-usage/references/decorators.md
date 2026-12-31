@@ -19,7 +19,8 @@ tables run first, then local tables in numeric order, breaking ties by name.
 In 1.3.0+, use `@polars_table()` or `@polars_table("id", join="left")` on
 any step to resolve the entire hub at class definition. Arguments define
 dependencies. Numbered steps keep their relative order, parent groups first.
-Among ready steps, parents take priority, then alphabetical method names.
+Ready steps run before the steps they unlock, even across subclasses.
+A child can supply a table required by a parent step.
 Inspect `Hub.registered_tables_order` without running the hub. Joins follow
 that order. Number order-sensitive joins explicitly, especially when a
 `right` or `full` join could bring back rows excluded by a previous join.
