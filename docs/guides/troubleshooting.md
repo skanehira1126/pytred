@@ -11,7 +11,9 @@ from the arguments because the hub supplies them.
 ## A method cannot find its dependency
 
 Check that the method parameter matches the input or producer method name
-exactly. Producers must have a lower execution order than their consumers.
+exactly. When numbering all steps, put producers before their consumers.
+With [automatic ordering](pipelines.md#resolve-execution-order), use the
+cycle path in the class definition error to find a conflicting number or argument.
 If a dependency is optional, check whether it or an upstream step was skipped.
 
 ## A computed column is absent from the output
