@@ -115,10 +115,12 @@ raises `SchemaValidationError` at that return value. `features` never runs.
 The error names the boundary and model. Its `__cause__` holds the original
 error. The joined output is outside the scope of these checks.
 
-After Pandera validates a return value, pytred checks the join columns and
-any `@validate_unique` columns again. For example, `"1"` and `"01"` both
+When a return schema is enabled, Pandera validates and converts the result
+first. Pytred then checks the join columns and runs each `@validate_unique`
+check once before registering the table. For example, `"1"` and `"01"` both
 become `1` when converted to integers, so `@validate_unique("id")` rejects
-that result before registration.
+that result. Without a return schema or on direct calls, the checks run
+once on the method's original output.
 
 The fixed-table cache retains the raw frame.
 Within one run, pytred reuses the validated result for the same frame
