@@ -100,7 +100,7 @@ def test_inherited_schema_inspection_needs_no_data_or_instance():
             pytest.fail("must not load fixed tables")
 
         @polars_table()
-        def output(self, rows: DataFrame[Entry]) -> DataFrame[Entry]:
+        def output(self: Parent, rows: DataFrame[Entry]) -> DataFrame[Entry]:
             return rows
 
     class Child(Parent, validate_schemas=True):

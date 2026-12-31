@@ -9,6 +9,7 @@ from heapq import heappop
 from heapq import heappush
 import inspect
 from logging import getLogger
+import sys
 from typing import Annotated
 from typing import ClassVar
 from typing import Literal
@@ -35,6 +36,10 @@ from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
 from pytred.helpers.decorator import get_metadata
 from pytred.metadata import TableMetadata
+
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 
 logger = getLogger(__name__)
@@ -161,7 +166,13 @@ class DataHub:
             cls._schemas[name] = {"return": schema} if schema is not None else {}
         for name in declared_orders:
             owner = next(base for base in cls.__mro__ if name in vars(base))
-            hints = get_type_hints(inspect.unwrap(getattr(cls, name)), localns=dict(vars(owner)))
+            # The class name is not bound in the module until __init_subclass__ returns.
+            namespace = {**vars(owner), owner.__name__: owner}
+            method = inspect.unwrap(getattr(cls, name))
+            if sys.version_info >= (3, 14):
+                hints = get_type_hints(method, localns=namespace, format=Format.FORWARDREF)
+            else:
+                hints = get_type_hints(method, localns=namespace)
             cls._schemas[name] = {
                 arg: model for arg, hint in hints.items() if (model := frame_schema(hint))
             }
@@ -193,7 +204,12 @@ class DataHub:
 
     @classmethod
     def _table_arguments(cls, name: str) -> list[str]:
-        names = list(inspect.signature(getattr(cls, name)).parameters)
+        method = getattr(cls, name)
+        if sys.version_info >= (3, 14):
+            signature = inspect.signature(method, annotation_format=Format.FORWARDREF)
+        else:
+            signature = inspect.signature(method)
+        names = list(signature.parameters)
         if names and names[0] in ("self", "cls"):
             return names[1:]
         return names
