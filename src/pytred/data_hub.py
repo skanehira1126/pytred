@@ -5,9 +5,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 from graphlib import CycleError
 from graphlib import TopologicalSorter
-from heapq import heappop
-from heapq import heappush
 import inspect
+from itertools import pairwise
 from logging import getLogger
 import sys
 from typing import Annotated
@@ -103,6 +102,7 @@ class DataHub:
     table_join_info: TableJoinMethod | None = None
     table_join_keys: TableJoinKeys | None = None
     registered_tables_order: ClassVar[TableExecutionOrders] = {}
+    _order_constraints: ClassVar[DeclaredOrders] = {}
     prepare_functions: PrepareFunctions
     validate_functions: ValidateFunctions
 
@@ -177,20 +177,14 @@ class DataHub:
                 arg: model for arg, hint in hints.items() if (model := frame_schema(hint))
             }
 
-        if any(order is None for order in declared_orders.values()):
-            cls.registered_tables_order = cls._resolve_table_order(declared_orders)
-            return
-
-        inherited = parent.registered_tables_order
-        offset = max(inherited.values(), default=-1) + 1
-        cls.registered_tables_order = inherited.copy()
-        cls.registered_tables_order.update(
-            {
-                name: offset + order
-                for name, order in declared_orders.items()
-                if name not in inherited and order is not None
-            }
-        )
+        # Inherit explicit numbers, never the positions assigned by automatic ordering.
+        orders = parent._order_constraints.copy()
+        offset = max((n for n in orders.values() if n is not None), default=-1) + 1
+        for name, order in declared_orders.items():
+            if name not in orders:
+                orders[name] = None if order is None else offset + order
+        cls._order_constraints = orders
+        cls.registered_tables_order = cls._resolve_table_order(orders)
 
     @classmethod
     def get_schema(cls, table_name: str, *, argument: str | None = None) -> Schema | None:
@@ -215,45 +209,29 @@ class DataHub:
         return names
 
     @classmethod
-    def _resolve_table_order(cls, declared: DeclaredOrders) -> TableExecutionOrders:
-        # Numbering restarts in each subclass. Only numbered methods constrain
-        # one another; an unnumbered method can supply an inherited dependency.
-        owner = {
-            name: rank
-            for rank, base in enumerate(reversed(cls.__mro__))
-            for name in vars(base)
-            if name in declared
-        }
-        groups: dict[tuple[int, int], list[str]] = {}
-        sorter: TopologicalSorter[str] = TopologicalSorter()
-        for name, order in declared.items():
-            sorter.add(name, *(arg for arg in cls._table_arguments(name) if arg in declared))
-            if order is not None:
-                groups.setdefault((owner[name], order), []).append(name)
+    def _resolve_table_order(cls, orders: DeclaredOrders) -> TableExecutionOrders:
+        numbered = {name: order for name, order in orders.items() if order is not None}
+        if len(numbered) == len(orders):
+            return numbered
 
-        previous: list[str] = []
-        for key in sorted(groups):
-            for name in groups[key]:
-                sorter.add(name, *previous)
-            previous = groups[key]
+        sorter: TopologicalSorter[str] = TopologicalSorter(dict.fromkeys(orders, ()))
+        for name in orders:
+            sorter.add(name, *(arg for arg in cls._table_arguments(name) if arg in orders))
+
+        groups: dict[int, list[str]] = {}
+        for name, order in numbered.items():
+            groups.setdefault(order, []).append(name)
+        for earlier, later in pairwise(sorted(groups)):
+            for name in groups[later]:
+                sorter.add(name, *groups[earlier])
 
         try:
-            sorter.prepare()
+            return {name: index for index, name in enumerate(sorter.static_order())}
         except CycleError as error:
             path = " -> ".join(error.args[1])
             raise ValueError(
                 f"{cls.__name__} has a cycle in dependencies or order: {path}"
             ) from error
-
-        ready: list[tuple[int, str]] = []
-        resolved: TableExecutionOrders = {}
-        while sorter.is_active():
-            for name in sorter.get_ready():
-                heappush(ready, (owner[name], name))
-            _, name = heappop(ready)
-            resolved[name] = len(resolved)
-            sorter.done(name)
-        return resolved
 
     @classmethod
     def _collect_inputs(cls) -> dict[str, InputDefinition]:

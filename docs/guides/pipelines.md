@@ -101,10 +101,14 @@ To specify the columns these methods need and return, see
 Omitting even one number, including in a parent, resolves the entire pipeline
 at class definition. Smaller numbers precede larger ones within each class.
 Numbered parent steps precede numbered child steps. Equal numbers allow
-dependencies to decide. Among ready steps, parents take priority, then
-method names in alphabetical order. A cycle or conflicting numbers raise
-`ValueError` with the path. Check `registered_tables_order` or `pytred metadata`
-without loading any data. Only method arguments supply data dependencies.
+dependencies to decide. A parent step can use a table produced by its child.
+
+Pytred registers parent methods first, alphabetically within each class.
+`TopologicalSorter.static_order()` schedules all currently ready steps before
+those they unlock. For example, if parent step `b` needs `a` and child step
+`c` is independent, omitting all numbers gives `a → c → b`.
+A cycle or conflicting numbers raise `ValueError` with the path. Check
+`registered_tables_order` or `pytred metadata` without loading any data.
 
 ### When join order matters
 
