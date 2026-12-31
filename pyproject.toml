@@ -5,7 +5,8 @@ description = "Python Tools for Refinement and Enhancement of Data"
 authors = [{ name = "Shinichi Kanehira", email = "skanehir1126@gmail.com" }]
 dependencies = [
     "pandas>=2.0",
-    "polars>=0.20",
+    "polars>=1.20",
+    "pandera[polars]>=0.34",
     "numpy",
     "typing-extensions>=4.10",
     "pyarrow>=11",

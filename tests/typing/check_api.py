@@ -1,6 +1,9 @@
 from typing import Any
 from typing import assert_type
+from typing import cast
 
+import pandera.polars as pa
+from pandera.typing.polars import DataFrame
 import polars as pl
 
 from pytred import DataHub
@@ -13,7 +16,23 @@ from pytred.decorators.polars import prepare_input
 from pytred.decorators.polars import validate_raw_inputs
 
 
+class Scores(pa.DataFrameModel):
+    score: float
+
+
+class Stats(pa.DataFrameModel):
+    average: float
+
+
 class TypedHub(DataHub):
+    @polars_table(0)
+    def average(self, rows: DataFrame[Scores]) -> DataFrame[Stats]:
+        return cast(DataFrame[Stats], rows.select(average=pl.col("score").mean()))
+
+    @polars_table()
+    def report(self, average: DataFrame[Stats]) -> DataFrame[Stats]:
+        return average
+
     @polars_table("id", "day", join="left")
     def automatic(self, rows: pl.DataFrame) -> pl.DataFrame:
         return rows
@@ -41,6 +60,13 @@ class TypedHub(DataHub):
     @validate_raw_inputs
     def validate(self, rows: pl.DataFrame) -> None:
         pass
+
+
+def check_schemas(hub: TypedHub, rows: DataFrame[Scores], stats: DataFrame[Stats]) -> None:
+    assert_type(hub.average(rows=rows), DataFrame[Stats])
+    assert_type(hub.report(average=stats), DataFrame[Stats])
+    hub.average(stats)  # type: ignore[arg-type]
+    hub.report(rows)  # type: ignore[arg-type]
 
 
 def check_calls(hub: TypedHub, rows: pl.DataFrame, allow: bool) -> None:

@@ -19,6 +19,9 @@ from typing import overload
 
 import polars as pl
 
+from pytred._schema import Schema
+from pytred._schema import SchemaValidator
+from pytred._schema import frame_schema
 from pytred._types import Input
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
@@ -26,6 +29,7 @@ from pytred._types import Root
 from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
+from pytred.decorators.polars import validate_table_keys
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
@@ -60,6 +64,11 @@ class DataHub:
     dependencies when defining the class. The class keyword ``metadata``
     describes the final output.
 
+    Use Pandera's Polars ``DataFrame[Model]`` on input fields, table arguments
+    and return values. Set ``validate_schemas=True`` in the class header to
+    validate prepared inputs, arguments and results. Subclasses inherit the
+    setting and may override it. Validation is off by default.
+
     Use ``@fixed_table("name")`` to load an input on each run or
     ``@fixed_table("name", cache=True)`` to load it once per hub instance.
     Each field can have one getter, including inherited getters.
@@ -93,6 +102,8 @@ class DataHub:
     validate_functions: ValidateFunctions
 
     metadata: ClassVar[TableMetadata | None] = None
+    validate_schemas: ClassVar[bool] = False
+    _schemas: ClassVar[dict[str, dict[str, Schema]]] = {}
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
     _fixed_tables: ClassVar[dict[str, str]] = {}
     _fixed_table_cache: dict[str, pl.DataFrame]
@@ -108,6 +119,7 @@ class DataHub:
         cls,
         *,
         metadata: TableMetadata | None | _Unset = _UNSET,
+        validate_schemas: bool | None = None,
         **kwargs,
     ):
         """Collect this pipeline's input declarations and decorated table methods.
@@ -133,6 +145,8 @@ class DataHub:
         parent = cls._validate_table_inheritance()
         if not isinstance(metadata, _Unset):
             cls.metadata = metadata
+        if validate_schemas is not None:
+            cls.validate_schemas = validate_schemas
 
         cls.input_tables = cls._collect_inputs()
 
@@ -141,6 +155,17 @@ class DataHub:
 
         cls.table_join_info = table_join_info
         cls.table_join_keys = table_join_keys
+        cls._schemas = {}
+        for name, definition in cls.input_tables.items():
+            schema = frame_schema(definition["dtype"])
+            cls._schemas[name] = {"return": schema} if schema is not None else {}
+        for name in declared_orders:
+            owner = next(base for base in cls.__mro__ if name in vars(base))
+            hints = get_type_hints(inspect.unwrap(getattr(cls, name)), localns=dict(vars(owner)))
+            cls._schemas[name] = {
+                arg: model for arg, hint in hints.items() if (model := frame_schema(hint))
+            }
+
         if any(order is None for order in declared_orders.values()):
             cls.registered_tables_order = cls._resolve_table_order(declared_orders)
             return
@@ -155,6 +180,16 @@ class DataHub:
                 if name not in inherited and order is not None
             }
         )
+
+    @classmethod
+    def get_schema(cls, table_name: str, *, argument: str | None = None) -> Schema | None:
+        """Look up the Pandera model on an input field or a table's return value.
+
+        Pass ``argument`` to inspect a parameter of the named table method instead.
+        Returns None for an untyped boundary and raises KeyError for an unknown
+        table. No hub instance, input data or validation is needed.
+        """
+        return cls._schemas[table_name].get(argument if argument is not None else "return")
 
     @classmethod
     def _table_arguments(cls, name: str) -> list[str]:
@@ -227,7 +262,8 @@ class DataHub:
                 definitions[name] = {"dtype": dtype, "marker": markers[0]}
 
         for name, getter in cls._fixed_tables.items():
-            if name not in definitions or definitions[name]["dtype"] is not pl.DataFrame:
+            dtype = definitions[name]["dtype"] if name in definitions else None
+            if dtype is not pl.DataFrame and frame_schema(dtype) is None:
                 raise TypeError(
                     f"{cls.__name__}.{getter} targets {name!r}. "
                     f"Declare {name} as Annotated[pl.DataFrame, Root(...)] "
@@ -449,6 +485,8 @@ class DataHub:
             A fixed table getter did not return a Polars DataFrame.
         TableNotFoundError
             A required processing method depends on unregistered or skipped tables.
+        SchemaValidationError
+            Pandera rejected a prepared input, a method argument or a return value.
 
         Notes
         -----
@@ -497,9 +535,7 @@ class DataHub:
         self.validate_raw_tables()
         self.prepare_tables()
 
-        # On calling execute, annotated functions are executed to create each DataFrame as needed.
-        # if self.table_functions is not None:
-        if self.table_order is not None and max(v for v in self.table_order.values()) >= 0:
+        if self.validate_schemas or max(self.table_order.values()) >= 0:
             self.create_tables()
 
         # join table
@@ -597,6 +633,38 @@ class DataHub:
 
             yield order, name, cls._table_arguments(name) if order >= 0 else []
 
+    def _validate_inputs(self, validator: SchemaValidator) -> None:
+        validated = {}
+        for name in self.input_tables:
+            schema = self.get_schema(name)
+            if schema is not None:
+                node = self.get(name, allow_skipped=False)
+                table = validator.validate(
+                    node.table, schema, f"{type(self).__name__} input {name!r}"
+                )
+                validated[name] = replace(node, table=table)
+        self.tables.update(validated)
+
+    def _run_table(
+        self, name: str, arguments: list[str], validator: SchemaValidator | None
+    ) -> pl.DataFrame:
+        method = getattr(self, name)
+        inputs = []
+        location = f"{type(self).__name__}.{name}"
+        for argument in arguments:
+            frame = self.get(argument, allow_skipped=False).table
+            if validator and (schema := self.get_schema(name, argument=argument)):
+                frame = validator.validate(frame, schema, f"{location} argument {argument!r}")
+            inputs.append(frame)
+
+        result = method(*inputs)
+        if validator and (schema := self.get_schema(name)):
+            result = validator.validate(result, schema, f"{location} return value")
+            # Coercion can turn distinct keys such as "1" and "01" into duplicates.
+            if keys := get_metadata(method, "keys"):
+                validate_table_keys(result, keys, get_metadata(method, "is_validate_unique"), name)
+        return result
+
     def create_tables(self):
         """
         Creates tables based on the annotated functions and their execution order.
@@ -604,6 +672,9 @@ class DataHub:
         Raises TableNotFoundError with the method name and all unavailable
         dependencies when a required method cannot run.
         """
+        validator = SchemaValidator() if self.validate_schemas else None
+        if validator:
+            self._validate_inputs(validator)
         for _, name, arg_table_names in self.collect_table_and_arguments(self.table_order):
             # data processing function
             process_fn = getattr(self, name)
@@ -641,7 +712,7 @@ class DataHub:
                         f"are unavailable: {', '.join(details)}."
                     )
             else:
-                table = process_fn(*[self.get(table_name).table for table_name in arg_table_names])
+                table = self._run_table(name, arg_table_names, validator)
                 self.tables[name] = DataNode(
                     table,
                     self.table_join_keys.get(name),

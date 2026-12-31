@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Sequence
 from functools import partial
 from functools import wraps
 from logging import getLogger
 from typing import ParamSpec
+from typing import TypeVar
 from typing import overload
 
 import polars as pl
@@ -17,6 +19,7 @@ from pytred.metadata import TableMetadata
 
 
 P = ParamSpec("P")
+Frame = TypeVar("Frame", bound=pl.DataFrame)
 
 
 logger = getLogger(__name__)
@@ -46,6 +49,7 @@ def _set_table_metadata_to_function(
     join: PolarsJoinMethod | None,
     keys: tuple[str, ...],
     is_optional: bool,
+    is_validate_unique: bool,
     metadata: TableMetadata | None = None,
 ):
     wrapper.__pytred_meta__ = {
@@ -54,6 +58,7 @@ def _set_table_metadata_to_function(
         "join": join,
         "keys": None if (len(keys) == 0 or keys[0] is None) else keys,
         "is_optional": is_optional,
+        "is_validate_unique": is_validate_unique,
         "metadata": metadata,
     }
 
@@ -79,6 +84,19 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
+def validate_table_keys(
+    df: pl.DataFrame, keys: Sequence[str], is_validate_unique: bool, name: str
+) -> None:
+    if not set(keys).issubset(df.columns):
+        raise ValueError(
+            f"Expected keys not found in DataFrame columns: expected {keys}, found {df.columns}."
+        )
+    if is_validate_unique and len(df.unique(subset=keys)) != len(df):
+        raise DuplicatedError(
+            f"There are duplicate values based on the specified keys {keys} returned by {name}."
+        )
+
+
 @overload
 def polars_table(
     order: int,
@@ -87,7 +105,7 @@ def polars_table(
     is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
 
 
 @overload
@@ -97,7 +115,7 @@ def polars_table(
     is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
 
 
 def polars_table(
@@ -107,7 +125,7 @@ def polars_table(
     is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
@@ -153,7 +171,7 @@ def polars_table(
         order, keys = _polars_auto_table(*keys)
     _validate_signature(keys, join)
 
-    def decorator(func: Callable[P, pl.DataFrame]) -> Callable[P, pl.DataFrame]:
+    def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
         """
         Wraps a data processing function, injecting additional logic to enforce metadata
         specifications such as join method and key uniqueness validation.
@@ -180,24 +198,14 @@ def polars_table(
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
         @wraps(func)
-        def _wrapper(*args: P.args, **kwargs: P.kwargs) -> pl.DataFrame:
+        def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             df = func(*args, **kwargs)
             if not isinstance(df, pl.DataFrame):
                 raise InvalidReturnValueError(
                     f"{func.__name__} must be return polars.DataFrame, not {type(df)}."
                 )
             if keys:
-                if not set(keys).issubset(set(df.columns)):
-                    raise ValueError(
-                        f"Expected keys not found in DataFrame columns: expected {keys}, "
-                        f"found {df.columns}."
-                    )
-
-                if is_validate_unique and len(df.unique(subset=keys)) != len(df):
-                    raise DuplicatedError(
-                        f"There are duplicate values based on the specified keys {keys} "
-                        f"returned by {func.__name__}."
-                    )
+                validate_table_keys(df, keys, is_validate_unique, func.__name__)
             return df
 
         _set_table_metadata_to_function(
@@ -206,6 +214,7 @@ def polars_table(
             join=join,
             keys=keys,
             is_optional=is_optional,
+            is_validate_unique=is_validate_unique,
             metadata=metadata,
         )
 
