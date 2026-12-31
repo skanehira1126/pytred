@@ -6,8 +6,8 @@ produces a table. Method arguments name its dependencies, and the decorator
 specifies how to join its output to the root table. With pytred 1.3.0+,
 [omit the order on any step](docs/guides/pipelines.md#resolve-execution-order)
 to compute the execution order from dependencies and the remaining numbers.
-You can also [declare Pandera schemas](docs/guides/schemas.md) on individual
-tables and enable runtime validation per hub.
+Use [Pandera's `DataFrame[Model]`](docs/guides/schemas.md) to validate individual
+inputs, arguments and return values automatically. Use `pl.DataFrame` to skip Pandera.
 
 ## Quick start
 

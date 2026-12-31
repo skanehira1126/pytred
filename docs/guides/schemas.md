@@ -1,9 +1,10 @@
 # Type and validate tables
 
-pytred 1.3.0+ installs Pandera with Polars support. Keep `pl.DataFrame` for
-tables without a schema. Use `pandera.typing.polars.DataFrame[Model]` where
-you want to specify columns, types or constraints. Method parameter names
-still identify the tables. The same annotations work with any
+pytred 1.3.0+ installs Pandera with Polars support. Annotate an input, method
+argument or return value with `pandera.typing.polars.DataFrame[Model]` to
+validate it automatically. Use `pl.DataFrame` to skip Pandera for that value.
+You can also leave a method argument or return value unannotated.
+Method parameter names still identify the tables. The same annotations work with any
 [execution order](pipelines.md#resolve-execution-order).
 
 ## Start with annotations
@@ -79,29 +80,22 @@ assert hub.get("racer_stats").table.rows() == [(9, 3.0)]
 fixed tables. Define models at module scope so deferred annotations can
 resolve them when the hub class is defined. `cast` tells the type checker
 which model a Polars operation returns. It performs no conversion or checks.
-Pandera validation is off by default. Join columns must still exist and
-[`@validate_unique`](pipelines.md#check-output-uniqueness) still checks method outputs.
 
-## Enable runtime checks
+## When validation runs
 
-Continue with the same definitions. Set `validate_schemas=True` on the hub
-or a subclass. Subclasses inherit the setting and can override it with
-`validate_schemas=False`.
+Calling `hub.racer_stats(racers)` directly checks the method's argument and
+return value just as `execute()` does. A direct call skips the hub's input
+hooks and returns the result without registering it.
 
 ```python
 from pytred.exceptions import SchemaValidationError
 
 
-class CheckedRaceHub(RaceHub, validate_schemas=True):
-    pass
-
-
-checked = CheckedRaceHub()
-assert checked.execute(entries=entries, racers=racers).rows() == [(7, 1, 9, 3.0)]
+assert hub.racer_stats(cast(DataFrame[Racer], racers)).rows() == [(9, 3.0)]
 try:
-    checked.execute(entries=entries, racers=racers.with_columns(score=-1.0))
+    hub.execute(entries=entries, racers=racers.with_columns(score=-1.0))
 except SchemaValidationError as error:
-    print(error)  # CheckedRaceHub input 'racers' failed Racer validation ...
+    print(error)  # RaceHub input 'racers' failed Racer validation ...
 ```
 
 | Annotation | When checked | Where the validated frame is used |
@@ -115,18 +109,18 @@ raises `SchemaValidationError` at that return value. `features` never runs.
 The error names the boundary and model. Its `__cause__` holds the original
 error. The joined output is outside the scope of these checks.
 
-When a return schema is enabled, Pandera validates and converts the result
-first. Pytred then checks the join columns and runs each `@validate_unique`
-check once before registering the table. For example, `"1"` and `"01"` both
-become `1` when converted to integers, so `@validate_unique("id")` rejects
-that result. Without a return schema or on direct calls, the checks run
-once on the method's original output.
+When a method declares a return schema, Pandera validates and converts the result
+first. Pytred then checks the join columns and runs each
+[`@validate_unique`](pipelines.md#check-output-uniqueness) check once, in either
+decorator order. For example, `"1"` and `"01"` both become `1` when converted to
+integers, so `@validate_unique("id")` rejects that result. With `pl.DataFrame`
+or no return annotation, the same key checks apply to the original output.
 
 The fixed-table cache retains the raw frame.
 Within one run, pytred reuses the validated result for the same frame
 object and model. Treat frames as read-only. A replacement frame, a different
-model or the next run triggers a fresh check. Skipped steps and direct
-method calls bypass hub validation.
+model or the next run triggers a fresh check. Each direct call outside a run
+has its own cache. Skipped steps perform no validation.
 
 [Table and column metadata](../api_reference/metadata.md) remain available
 for descriptions, roles, units and other context. You can define them

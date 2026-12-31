@@ -5,6 +5,7 @@
 | `Root`、`Input`、`DataHub.__init_subclass__` | クラスごとに必要な入力と起点を識別できる。起点の重複や同じ入力に対する複数の前処理は宣言時に分かる。 | [入力宣言](test_data_hub.py)、[フック](test_input_hooks.py) |
 | `DataHub.execute`、`__call__`、`root_df`、`get`、`DataNode` | 呼び出しごとに入力が入れ替わる。位置引数のノードは結合条件とメタデータを保つ。処理に失敗しても、その回に完了したテーブルを取得できる。 | [実行と再実行](test_data_hub.py) |
 | `validate_raw_inputs`、`prepare_input` | 検証と前処理は生の入力を読む。すべての前処理が成功してから結果が反映される。失敗した回の入力を調べ、別の入力で再実行できる。 | [入力フックの実行と失敗](test_input_hooks.py) |
+| `DataFrame[Model]`、`get_schema` | Pandera は型を指定した入力・引数・戻り値だけを検証する。`pl.DataFrame` は検証を省く。処理メソッドを直接呼び出しても、引数と戻り値に同じ型変換と検査が適用される。 | [スキーマと検証の順序](test_schemas.py) |
 | `create_tables`、依存引数の収集、`polars_optional_table`、`EmptyDataNode` | 分岐した結果を指定順に合流できる。任意ステップは依存の欠落時にスキップし、0行の入力は処理する。スキップ後もテーブル名、結合条件、メタデータを調べられる。 | [依存解決](test_data_hub.py) |
 | `steps`、`post_step`、出力フィルター | 前の結合で得た列を次の結合キーに使える。同名列を区別でき、最終フィルターは後処理で追加した列を参照できる。 | [最終出力](test_data_hub.py) |
 | `table`、`polars_table`、`validate_unique`、`get_metadata`、公開例外 | 結合キーの欠落は常に検出する。`@validate_unique` は指定した出力列の組み合わせを1回だけ検査する。Pandera で型変換する場合は変換後に検査する。`full` 結合は両側の未一致行を残す。 | [宣言・実行・エラー](test_decorators.py)、[型変換](test_schemas.py) |

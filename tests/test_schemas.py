@@ -59,7 +59,7 @@ class Ids(pa.DataFrameModel):
 def test_race_features_and_metadata_across_order_modes(producer, consumer):
     details = TableMetadata(columns=(ColumnMetadata(name="mean_score", unit="points"),))
 
-    class RaceHub(DataHub, validate_schemas=True):
+    class RaceHub(DataHub):
         entries: Annotated[DataFrame[Entry], Root(metadata=None)]
         racers: Annotated[DataFrame[Racer], Input(metadata=None)]
 
@@ -104,11 +104,10 @@ def test_inherited_schema_inspection_needs_no_data_or_instance():
         def output(self: Parent, rows: DataFrame[Entry]) -> DataFrame[Entry]:
             return rows
 
-    class Child(Parent, validate_schemas=True):
+    class Child(Parent):
         def __init__(self):
             pytest.fail("must not instantiate the hub")
 
-    assert not Parent.validate_schemas
     assert Child.get_schema("rows") is Entry
     assert Child.get_schema("output", argument="rows") is Entry
     assert Child.get_schema("output") is Entry
@@ -124,7 +123,7 @@ def test_reject_non_model_parameter_on_pandera_dataframe():
 
 @pytest.mark.parametrize("data", [{"racer_id": [1]}, {"racer_id": [1], "score": ["bad"]}])
 def test_invalid_argument_stops_before_the_method_and_preserves_the_cause(data):
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         @polars_table()
         def stats(self, source: DataFrame[Racer]) -> pl.DataFrame:
             pytest.fail("method must not receive invalid data")
@@ -137,7 +136,7 @@ def test_invalid_argument_stops_before_the_method_and_preserves_the_cause(data):
 
 
 def test_invalid_return_is_not_registered_or_sent_to_consumers():
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         @polars_table()
         def racer_stats(self, rows) -> DataFrame[Stats]:
             return rows
@@ -148,41 +147,60 @@ def test_invalid_return_is_not_registered_or_sent_to_consumers():
 
     hub = Hub()
     rows = pl.DataFrame({"racer_id": [1]})
-    assert hub.racer_stats(rows) is rows
+    with pytest.raises(SchemaValidationError, match="racer_stats return value.*Stats.*mean_score"):
+        hub.racer_stats(rows)
     with pytest.raises(SchemaValidationError, match="racer_stats return value.*Stats.*mean_score"):
         hub.execute(rows=rows)
     with pytest.raises(KeyError):
         hub.get("racer_stats")
 
 
-def test_validation_is_optional_but_key_checks_still_apply() -> None:
-    """Disabling schema validation preserves explicit uniqueness and key presence checks."""
+def test_plain_frames_skip_pandera_but_keep_key_checks() -> None:
+    """Use plain Polars annotations for unchecked data with explicit key constraints."""
 
-    class AnnotatedHub(RowsHub):
+    class Hub(RowsHub):
         @validate_unique("id")
         @polars_table("id", join="left")
-        def result(self, rows: DataFrame[Racer]) -> DataFrame[Stats]:
+        def result(self, rows: pl.DataFrame) -> pl.DataFrame:
+            """Keep string IDs unchanged."""
             return rows
 
-    class Checked(AnnotatedHub, validate_schemas=True):
-        pass
+    hub = Hub()
+    rows = pl.DataFrame({"id": ["1", "01"]})
+    assert hub.get_schema("rows") is None
+    assert hub.get_schema("result", argument="rows") is None
+    assert hub.get_schema("result") is None
+    assert hub.result(rows) is rows
+    assert hub.execute(rows=rows).rows() == [("1",), ("01",)]
+    with pytest.raises(DuplicatedError):
+        hub.execute(rows=pl.DataFrame({"id": [1, 1]}))
+    with pytest.raises(ValueError, match="keys"):
+        hub.execute(rows=pl.DataFrame({"other": [1]}))
 
-    class Unchecked(Checked, validate_schemas=False):
-        pass
 
-    for hub in (AnnotatedHub(), Unchecked()):
-        assert hub.get_schema("result") is Stats
-        assert hub.execute(rows=pl.DataFrame({"id": [1]})).rows() == [(1,)]
-        with pytest.raises(DuplicatedError):
-            hub.execute(rows=pl.DataFrame({"id": [1, 1]}))
-        with pytest.raises(ValueError, match="keys"):
-            hub.execute(rows=pl.DataFrame({"other": [1]}))
+def test_only_annotated_arguments_are_converted_on_direct_and_pipeline_calls() -> None:
+    """The same frame can be used as a Polars argument and a coerced Pandera argument."""
+
+    class Hub(RowsHub):
+        @polars_table()
+        def result(self, rows: pl.DataFrame, lookup: DataFrame[Ids]) -> pl.DataFrame:
+            """Return the original and converted identifiers side by side."""
+            return rows.with_columns(number=lookup["id"])
+
+    hub = Hub()
+    rows = pl.DataFrame({"id": ["01"]})
+    assert hub.result(lookup=rows, rows=rows).rows() == [("01", 1)]
+    hub.execute(rows=rows, lookup=rows)
+    assert hub.get("result").table.rows() == [("01", 1)]
+    assert hub.get("lookup").table.item() == "01"
+    with pytest.raises(SchemaValidationError, match="result argument 'lookup'.*Ids"):
+        hub.result(rows, pl.DataFrame({"id": ["bad"]}))
 
 
 def test_prepared_fixed_root_is_validated_and_coerced_on_each_run():
     values = iter(["1", "bad", "3"])
 
-    class Hub(DataHub, validate_schemas=True):
+    class Hub(DataHub):
         rows: Annotated[DataFrame[Ids], Root(metadata=None)]
 
         @fixed_table("rows", cache=True)
@@ -213,7 +231,7 @@ def test_identity_cache_is_per_frame_schema_and_run(monkeypatch):
 
     monkeypatch.setattr(Ids, "validate", count)
 
-    class Hub(DataHub, validate_schemas=True):
+    class Hub(DataHub):
         rows: Annotated[DataFrame[Ids], Root(metadata=None)]
         lookup: Annotated[DataFrame[Ids], Input(metadata=None)]
 
@@ -234,10 +252,38 @@ def test_identity_cache_is_per_frame_schema_and_run(monkeypatch):
         assert hub.get("lookup").metadata is node.metadata
     assert calls == ["2", "2"]
     assert node.table.item() == "2"
+    assert hub.first(data).item() == 2
+    assert hub.first(data).item() == 2
+    assert calls == ["2"] * 4
+
+
+def test_direct_calls_return_the_filtered_frame_without_registering_it() -> None:
+    """The model can remove columns before returning to a direct caller or a consumer."""
+
+    class Hub(RowsHub):
+        class OnlyIds(pa.DataFrameModel):
+            id: int
+
+            class Config:
+                strict = "filter"
+
+        @polars_table()
+        def result(self, rows: pl.DataFrame) -> DataFrame[OnlyIds]:
+            """Let the return schema select the output columns."""
+            return rows
+
+    hub = Hub()
+    rows = pl.DataFrame({"id": [1], "extra": [2]})
+    assert hub.result(rows).columns == ["id"]
+    with pytest.raises(KeyError):
+        hub.get("result")
+    hub.execute(rows=rows)
+    assert hub.get("result").table.columns == ["id"]
+    assert hub.root_df.columns == ["id", "extra"]
 
 
 def test_argument_coercion_is_local_and_does_not_replace_producer_result():
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         class TextIds(pa.DataFrameModel):
             id: str
 
@@ -257,7 +303,7 @@ def test_argument_coercion_is_local_and_does_not_replace_producer_result():
 def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion() -> None:
     """Coercing two distinct strings to the same integer violates a unique key."""
 
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         @validate_unique("id")
         @polars_table("id", join="left")
         def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
@@ -278,7 +324,7 @@ def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion() 
 def test_coerced_keys_can_repeat_without_validate_unique() -> None:
     """A one-to-many join preserves rows whose keys collide after schema conversion."""
 
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         @polars_table("id", join="left")
         def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
             """Return source for conversion to integer IDs."""
@@ -302,7 +348,7 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(pl.DataFrame, "n_unique", count)
 
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         """Convert the ID while keeping a second unique column."""
 
         @classmethod
@@ -314,7 +360,12 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
             return rows
 
     hub = Hub()
-    hub.execute(rows=pl.DataFrame({"id": ["1", "2"], "code": ["A", "B"]}))
+    rows = pl.DataFrame({"id": ["1", "2"], "code": ["A", "B"]})
+    assert hub.codes(rows).rows() == [(1, "A"), (2, "B")]
+    assert checks == [(pl.Int64, ("id",)), (pl.Int64, ("code",))]
+
+    checks.clear()
+    hub.execute(rows=rows)
     assert checks == [(pl.Int64, ("id",)), (pl.Int64, ("code",))]
 
     checks.clear()
@@ -323,24 +374,30 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
     assert checks == [(pl.Int64, ("id",))]
 
 
-def test_schema_failure_precedes_output_checks_but_direct_calls_check_raw_keys() -> None:
-    """Invalid IDs fail conversion in execute and fail uniqueness on a direct call."""
+@pytest.mark.parametrize("unique_first", [False, True], ids=["table-above", "unique-above"])
+def test_output_checks_follow_conversion_in_either_decorator_order(unique_first: bool) -> None:
+    """Both call paths convert IDs, check join columns, then check uniqueness."""
+    unique = validate_unique("id")
+    table = polars_table("code", join="left")
+    outer, inner = (unique, table) if unique_first else (table, unique)
 
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         """Require integer IDs in the registered result."""
 
-        @validate_unique("id")
-        @polars_table("id", join="left")
+        @outer
+        @inner
         def lookup(self, rows: pl.DataFrame) -> DataFrame[Ids]:
             """Return raw rows for ID conversion."""
             return rows
 
     hub = Hub()
-    rows = pl.DataFrame({"id": ["bad", "bad"]})
-    with pytest.raises(SchemaValidationError, match="lookup return value"):
-        hub.execute(rows=rows)
-    with pytest.raises(DuplicatedError, match="lookup"):
-        hub.lookup(rows)
+    for call in (hub.execute, hub.lookup):
+        with pytest.raises(SchemaValidationError, match="lookup return value"):
+            call(rows=pl.DataFrame({"id": ["bad", "bad"]}))
+        with pytest.raises(ValueError, match="code"):
+            call(rows=pl.DataFrame({"id": ["1", "01"]}))
+        with pytest.raises(DuplicatedError, match="lookup"):
+            call(rows=pl.DataFrame({"id": ["1", "01"], "code": ["A", "B"]}))
 
 
 def test_nested_function_still_checks_its_own_output() -> None:
@@ -351,7 +408,7 @@ def test_nested_function_still_checks_its_own_output() -> None:
         """Return rows with a single record per ID."""
         return rows
 
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         """Apply a return schema to just the selected row."""
 
         @polars_table()
@@ -364,7 +421,7 @@ def test_nested_function_still_checks_its_own_output() -> None:
 
 
 def test_skipped_steps_and_order_only_constraints_do_not_validate_arguments():
-    class Hub(RowsHub, validate_schemas=True):
+    class Hub(RowsHub):
         @polars_optional_table(0)
         def optional(self, rows: DataFrame[Entry], missing) -> DataFrame[Stats]:
             pytest.fail("optional step must be skipped")

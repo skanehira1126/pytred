@@ -9,7 +9,6 @@ from graphlib import TopologicalSorter
 import inspect
 from itertools import pairwise
 from logging import getLogger
-import sys
 from typing import Annotated
 from typing import ClassVar
 from typing import Literal
@@ -23,6 +22,9 @@ import polars as pl
 from pytred._schema import Schema
 from pytred._schema import SchemaValidator
 from pytred._schema import frame_schema
+from pytred._schema import method_schemas
+from pytred._schema import method_signature
+from pytred._schema import validation_run
 from pytred._types import Input
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
@@ -30,18 +32,11 @@ from pytred._types import Root
 from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
-from pytred.decorators.polars import call_before_schema_validation
-from pytred.decorators.polars import validate_table_keys
-from pytred.decorators.polars import validate_unique_keys
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
 from pytred.helpers.decorator import get_metadata
 from pytred.metadata import TableMetadata
-
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 
 logger = getLogger(__name__)
@@ -72,9 +67,9 @@ class DataHub:
     describes the final output.
 
     Use Pandera's Polars ``DataFrame[Model]`` on input fields, table arguments
-    and return values. Set ``validate_schemas=True`` in the class header to
-    validate prepared inputs, arguments and results. Subclasses inherit the
-    setting and may override it. Validation is off by default.
+    and return values to validate them automatically. Use ``pl.DataFrame`` to
+    skip Pandera at any of these points. Direct calls to decorated methods
+    validate their annotated arguments and return values too.
 
     Use ``@fixed_table("name")`` to load an input on each run or
     ``@fixed_table("name", cache=True)`` to load it once per hub instance.
@@ -110,7 +105,6 @@ class DataHub:
     validate_functions: ValidateFunctions
 
     metadata: ClassVar[TableMetadata | None] = None
-    validate_schemas: ClassVar[bool] = False
     _schemas: ClassVar[dict[str, dict[str, Schema]]] = {}
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
     _fixed_tables: ClassVar[dict[str, str]] = {}
@@ -127,7 +121,6 @@ class DataHub:
         cls,
         *,
         metadata: TableMetadata | None | _Unset = _UNSET,
-        validate_schemas: bool | None = None,
         **kwargs,
     ):
         """Collect this pipeline's input declarations and decorated table methods.
@@ -153,8 +146,6 @@ class DataHub:
         parent = cls._validate_table_inheritance()
         if not isinstance(metadata, _Unset):
             cls.metadata = metadata
-        if validate_schemas is not None:
-            cls.validate_schemas = validate_schemas
 
         cls.input_tables = cls._collect_inputs()
 
@@ -169,16 +160,7 @@ class DataHub:
             cls._schemas[name] = {"return": schema} if schema is not None else {}
         for name in declared_orders:
             owner = next(base for base in cls.__mro__ if name in vars(base))
-            # The class name is not bound in the module until __init_subclass__ returns.
-            namespace = {**vars(owner), owner.__name__: owner}
-            method = inspect.unwrap(getattr(cls, name))
-            if sys.version_info >= (3, 14):
-                hints = get_type_hints(method, localns=namespace, format=Format.FORWARDREF)
-            else:
-                hints = get_type_hints(method, localns=namespace)
-            cls._schemas[name] = {
-                arg: model for arg, hint in hints.items() if (model := frame_schema(hint))
-            }
+            cls._schemas[name] = method_schemas(getattr(cls, name), owner)
 
         # Inherit explicit numbers, never the positions assigned by automatic ordering.
         orders = parent._order_constraints.copy()
@@ -201,12 +183,7 @@ class DataHub:
 
     @classmethod
     def _table_arguments(cls, name: str) -> list[str]:
-        method = getattr(cls, name)
-        if sys.version_info >= (3, 14):
-            signature = inspect.signature(method, annotation_format=Format.FORWARDREF)
-        else:
-            signature = inspect.signature(method)
-        names = list(signature.parameters)
+        names = list(method_signature(getattr(cls, name)).parameters)
         if names and names[0] in ("self", "cls"):
             return names[1:]
         return names
@@ -537,8 +514,10 @@ class DataHub:
         self.validate_raw_tables()
         self.prepare_tables()
 
-        if self.validate_schemas or max(self.table_order.values()) >= 0:
-            self.create_tables()
+        with validation_run() as validator:
+            self._validate_inputs(validator)
+            if max(self.table_order.values()) >= 0:
+                self.create_tables()
 
         # join table
         df = self.steps()
@@ -647,33 +626,6 @@ class DataHub:
                 validated[name] = replace(node, table=table)
         self.tables.update(validated)
 
-    def _run_table(
-        self, name: str, arguments: list[str], validator: SchemaValidator | None
-    ) -> pl.DataFrame:
-        """Call ``name`` with tables in ``arguments`` order and return its checked output.
-
-        When supplied, ``validator`` applies Pandera schemas to arguments and the result.
-        """
-        method = getattr(self, name)
-        inputs = []
-        location = f"{type(self).__name__}.{name}"
-        for argument in arguments:
-            frame = self.get(argument, allow_skipped=False).table
-            if validator and (schema := self.get_schema(name, argument=argument)):
-                frame = validator.validate(frame, schema, f"{location} argument {argument!r}")
-            inputs.append(frame)
-
-        if not validator or not (schema := self.get_schema(name)):
-            return method(*inputs)
-
-        raw = call_before_schema_validation(method, inputs)
-        result = validator.validate(raw, schema, f"{location} return value")
-        if keys := get_metadata(method, "keys"):
-            validate_table_keys(result, keys, name)
-        for unique_keys in getattr(method, "__pytred_unique_keys__", ()):
-            validate_unique_keys(result, unique_keys, name)
-        return result
-
     def create_tables(self):
         """
         Creates tables based on the annotated functions and their execution order.
@@ -681,9 +633,6 @@ class DataHub:
         Raises TableNotFoundError with the method name and all unavailable
         dependencies when a required method cannot run.
         """
-        validator = SchemaValidator() if self.validate_schemas else None
-        if validator:
-            self._validate_inputs(validator)
         for _, name, arg_table_names in self.collect_table_and_arguments(self.table_order):
             # data processing function
             process_fn = getattr(self, name)
@@ -721,7 +670,8 @@ class DataHub:
                         f"are unavailable: {', '.join(details)}."
                     )
             else:
-                table = self._run_table(name, arg_table_names, validator)
+                inputs = [self.get(arg, allow_skipped=False).table for arg in arg_table_names]
+                table = process_fn(*inputs)
                 self.tables[name] = DataNode(
                     table,
                     self.table_join_keys.get(name),
