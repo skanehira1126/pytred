@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -185,6 +186,11 @@ class DataHub:
 
     @classmethod
     def _resolve_table_order(cls, methods: dict[str, _TableInfo]) -> TableExecutionOrders:
+        """Return execution positions for the table definitions in ``methods``.
+
+        Preserve explicit numbers unless one is missing. In that case, resolve
+        dependencies and raise ValueError on cycles.
+        """
         orders = cls._order_constraints
         numbered = {name: order for name, order in orders.items() if order is not None}
         if len(numbered) == len(orders):
@@ -194,9 +200,9 @@ class DataHub:
         for name in orders:
             sorter.add(name, *(arg for arg in methods[name].depends if arg in orders))
 
-        groups: dict[int, list[str]] = {}
+        groups: defaultdict[int, list[str]] = defaultdict(list)
         for name, order in numbered.items():
-            groups.setdefault(order, []).append(name)
+            groups[order].append(name)
         for earlier, later in pairwise(sorted(groups)):
             for name in groups[later]:
                 sorter.add(name, *groups[earlier])
