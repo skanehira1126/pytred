@@ -57,6 +57,11 @@ def test_reject_invalid_order(order):
         polars_table(order)
 
 
+def test_reject_duplicate_positional_and_keyword_order():
+    with pytest.raises(TypeError, match="order"):
+        polars_table(1, order=0)
+
+
 @pytest.mark.parametrize(
     "keys, join",
     [(("id",), None), (("id",), "cross"), ((), "left")],

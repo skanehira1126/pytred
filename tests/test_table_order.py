@@ -99,8 +99,9 @@ def test_automatic_branches_run_once_and_join_in_stable_name_order():
             calls.append("z")
             return rows.with_columns(value=2)
 
+        @classmethod
         @polars_table("id", join="left")
-        def a(self, rows):
+        def a(cls, rows):
             calls.append("a")
             return rows.with_columns(value=1)
 
