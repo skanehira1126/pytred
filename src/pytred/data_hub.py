@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
 from graphlib import CycleError
@@ -9,7 +10,7 @@ from heapq import heappop
 from heapq import heappush
 import inspect
 from logging import getLogger
-import sys
+from types import MappingProxyType
 from typing import Annotated
 from typing import ClassVar
 from typing import Literal
@@ -22,7 +23,7 @@ import polars as pl
 
 from pytred._schema import Schema
 from pytred._schema import SchemaValidator
-from pytred._schema import frame_schema
+from pytred._table import _TableInfo
 from pytred._types import Input
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
@@ -34,12 +35,7 @@ from pytred.decorators.polars import validate_table_keys
 from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
-from pytred.helpers.decorator import get_metadata
 from pytred.metadata import TableMetadata
-
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 
 logger = getLogger(__name__)
@@ -47,7 +43,6 @@ logger = getLogger(__name__)
 TableJoinMethod = dict[str, PolarsJoinMethod | None]
 TableJoinKeys = dict[str, Sequence[str]]
 TableExecutionOrders = dict[str, int]
-DeclaredOrders = dict[str, int | None]
 PrepareFunctions = dict[str, str]
 ValidateFunctions = list[str]
 
@@ -108,7 +103,7 @@ class DataHub:
 
     metadata: ClassVar[TableMetadata | None] = None
     validate_schemas: ClassVar[bool] = False
-    _schemas: ClassVar[dict[str, dict[str, Schema]]] = {}
+    _table_info: ClassVar[Mapping[str, _TableInfo]] = MappingProxyType({})
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
     _fixed_tables: ClassVar[dict[str, str]] = {}
     _fixed_table_cache: dict[str, pl.DataFrame]
@@ -134,14 +129,9 @@ class DataHub:
         or multiple getters or prepare hooks targeting the same input.
         """
         super().__init_subclass__(**kwargs)
-        (
-            table_join_info,
-            table_join_keys,
-            declared_orders,
-            cls.prepare_functions,
-            cls.validate_functions,
-            cls._fixed_tables,
-        ) = DataHub._get_decorators(cls)
+        methods, cls.prepare_functions, cls.validate_functions, cls._fixed_tables = (
+            DataHub._get_decorators(cls)
+        )
 
         reserved = vars(DataHub).keys() | DataHub.__annotations__.keys()
         if conflicts := reserved.intersection(cls._fixed_tables.values()):
@@ -154,43 +144,34 @@ class DataHub:
             cls.validate_schemas = validate_schemas
 
         cls.input_tables = cls._collect_inputs()
-
-        if conflicts := cls.input_tables.keys() & declared_orders.keys():
+        if conflicts := cls.input_tables.keys() & methods.keys():
             raise ValueError(f"Input tables conflict with processing methods: {sorted(conflicts)}")
 
-        cls.table_join_info = table_join_info
-        cls.table_join_keys = table_join_keys
-        cls._schemas = {}
-        for name, definition in cls.input_tables.items():
-            schema = frame_schema(definition["dtype"])
-            cls._schemas[name] = {"return": schema} if schema is not None else {}
-        for name in declared_orders:
-            owner = next(base for base in cls.__mro__ if name in vars(base))
-            # The class name is not bound in the module until __init_subclass__ returns.
-            namespace = {**vars(owner), owner.__name__: owner}
-            method = inspect.unwrap(getattr(cls, name))
-            if sys.version_info >= (3, 14):
-                hints = get_type_hints(method, localns=namespace, format=Format.FORWARDREF)
-            else:
-                hints = get_type_hints(method, localns=namespace)
-            cls._schemas[name] = {
-                arg: model for arg, hint in hints.items() if (model := frame_schema(hint))
-            }
+        inputs = {
+            name: _TableInfo.from_input(name, definition, cls._fixed_tables.get(name))
+            for name, definition in cls.input_tables.items()
+        }
+        cls._check_fixed_tables(inputs)
+        orders = cls._table_orders(methods, parent.registered_tables_order)
+        processes = {name: replace(methods[name], order=order) for name, order in orders.items()}
+        cls._table_info = MappingProxyType({**inputs, **processes})
+        cls.registered_tables_order = orders
+        cls.table_join_info = {name: info.join for name, info in methods.items()}
+        cls.table_join_keys = {name: info.keys for name, info in methods.items() if info.keys}
 
-        if any(order is None for order in declared_orders.values()):
-            cls.registered_tables_order = cls._resolve_table_order(declared_orders)
-            return
+    @classmethod
+    def _table_orders(
+        cls, methods: dict[str, _TableInfo], inherited: TableExecutionOrders
+    ) -> TableExecutionOrders:
+        if any(info.declared_order is None for info in methods.values()):
+            return cls._resolve_table_order(methods)
 
-        inherited = parent.registered_tables_order
         offset = max(inherited.values(), default=-1) + 1
-        cls.registered_tables_order = inherited.copy()
-        cls.registered_tables_order.update(
-            {
-                name: offset + order
-                for name, order in declared_orders.items()
-                if name not in inherited and order is not None
-            }
-        )
+        orders = inherited.copy()
+        for name, info in methods.items():
+            if name not in inherited and info.declared_order is not None:
+                orders[name] = offset + info.declared_order
+        return orders
 
     @classmethod
     def get_schema(cls, table_name: str, *, argument: str | None = None) -> Schema | None:
@@ -200,36 +181,25 @@ class DataHub:
         Returns None for an untyped boundary and raises KeyError for an unknown
         table. No hub instance, input data or validation is needed.
         """
-        return cls._schemas[table_name].get(argument if argument is not None else "return")
+        info = cls._table_info[table_name]
+        return info.schema if argument is None else info.argument_schemas.get(argument)
 
     @classmethod
-    def _table_arguments(cls, name: str) -> list[str]:
-        method = getattr(cls, name)
-        if sys.version_info >= (3, 14):
-            signature = inspect.signature(method, annotation_format=Format.FORWARDREF)
-        else:
-            signature = inspect.signature(method)
-        names = list(signature.parameters)
-        if names and names[0] in ("self", "cls"):
-            return names[1:]
-        return names
-
-    @classmethod
-    def _resolve_table_order(cls, declared: DeclaredOrders) -> TableExecutionOrders:
+    def _resolve_table_order(cls, methods: dict[str, _TableInfo]) -> TableExecutionOrders:
         # Numbering restarts in each subclass. Only numbered methods constrain
         # one another; an unnumbered method can supply an inherited dependency.
         owner = {
             name: rank
             for rank, base in enumerate(reversed(cls.__mro__))
             for name in vars(base)
-            if name in declared
+            if name in methods
         }
         groups: dict[tuple[int, int], list[str]] = {}
         sorter: TopologicalSorter[str] = TopologicalSorter()
-        for name, order in declared.items():
-            sorter.add(name, *(arg for arg in cls._table_arguments(name) if arg in declared))
-            if order is not None:
-                groups.setdefault((owner[name], order), []).append(name)
+        for name, info in methods.items():
+            sorter.add(name, *(arg for arg in info.depends if arg in methods))
+            if info.declared_order is not None:
+                groups.setdefault((owner[name], info.declared_order), []).append(name)
 
         previous: list[str] = []
         for key in sorted(groups):
@@ -257,11 +227,7 @@ class DataHub:
 
     @classmethod
     def _collect_inputs(cls) -> dict[str, InputDefinition]:
-        """Resolve local and inherited input fields and check fixed table targets.
-
-        The field annotation defines the input's role and metadata. Every fixed
-        table getter must target a declared Polars DataFrame field.
-        """
+        """Resolve local and inherited input fields."""
         hints = get_type_hints(cls, include_extras=True)
         definitions: dict[str, InputDefinition] = {}
         for name, annotation in hints.items():
@@ -277,18 +243,22 @@ class DataHub:
             if markers:
                 definitions[name] = {"dtype": dtype, "marker": markers[0]}
 
+        roots = [name for name, item in definitions.items() if isinstance(item["marker"], Root)]
+        if len(roots) > 1:
+            raise ValueError(f"{cls.__name__} can have only one Root. Found {roots}.")
+        return definitions
+
+    @classmethod
+    def _check_fixed_tables(cls, inputs: dict[str, _TableInfo]) -> None:
         for name, getter in cls._fixed_tables.items():
-            dtype = definitions[name]["dtype"] if name in definitions else None
-            if dtype is not pl.DataFrame and frame_schema(dtype) is None:
+            if name not in inputs or (
+                cls.input_tables[name]["dtype"] is not pl.DataFrame and inputs[name].schema is None
+            ):
                 raise TypeError(
                     f"{cls.__name__}.{getter} targets {name!r}. "
                     f"Declare {name} as Annotated[pl.DataFrame, Root(...)] "
                     "or Annotated[pl.DataFrame, Input(...)]."
                 )
-        roots = [name for name, item in definitions.items() if isinstance(item["marker"], Root)]
-        if len(roots) > 1:
-            raise ValueError(f"{cls.__name__} can have only one Root. Found {roots}.")
-        return definitions
 
     @classmethod
     def _validate_table_inheritance(cls) -> type[DataHub]:
@@ -369,17 +339,13 @@ class DataHub:
     def _get_decorators(
         hub: type[DataHub],
     ) -> tuple[
-        TableJoinMethod,
-        TableJoinKeys,
-        DeclaredOrders,
+        dict[str, _TableInfo],
         PrepareFunctions,
         ValidateFunctions,
         dict[str, str],
     ]:
         """Collect processing steps, input hooks and fixed table methods."""
-        table_join_info = {}
-        table_join_keys = {}
-        table_order = {}
+        methods = {}
         prepare_input_fn: PrepareFunctions = {}
         validate_input_fn_list = []
         fixed_tables: dict[str, str] = {}
@@ -390,10 +356,10 @@ class DataHub:
                 continue
 
             if pytred_meta["meta_type"] == "table":
-                table_join_info[function_name] = pytred_meta["join"]
-                table_order[function_name] = pytred_meta["table_process_order"]
-                if keys := pytred_meta.get("keys", None):
-                    table_join_keys[function_name] = keys
+                owner = next(base for base in hub.__mro__ if function_name in vars(base))
+                methods[function_name] = _TableInfo.from_method(
+                    function_name, function, owner, pytred_meta
+                )
 
             elif pytred_meta["meta_type"] == "fixed":
                 target = pytred_meta["target"]
@@ -417,26 +383,14 @@ class DataHub:
             elif pytred_meta["meta_type"] == "validate":
                 validate_input_fn_list.append(function_name)
 
-        return (
-            table_join_info,
-            table_join_keys,
-            table_order,
-            prepare_input_fn,
-            validate_input_fn_list,
-            fixed_tables,
-        )
+        return methods, prepare_input_fn, validate_input_fn_list, fixed_tables
 
     def get_root_table_name(self) -> str:
         """Return the declared root field name, raising RuntimeError if none is declared."""
-        root_name = None
-        for name, defs in self.input_tables.items():
-            if isinstance(defs["marker"], Root):
-                root_name = name
-
-        if root_name is None:
-            raise RuntimeError("Root table is not found.")
-        else:
-            return root_name
+        for info in self._table_info.values():
+            if info.kind == "root":
+                return info.name
+        raise RuntimeError("Root table is not found.")
 
     def get_input_table_names(self) -> list[str]:
         """Return all declared input names, including the root.
@@ -444,10 +398,7 @@ class DataHub:
         These names are available before execution. Raises RuntimeError when
         the pipeline declares no inputs.
         """
-        inputs = []
-        for name, defs in self.input_tables.items():
-            if isinstance(defs["marker"], Input):
-                inputs.append(name)
+        inputs = list(self.input_tables)
 
         if inputs:
             return inputs
@@ -647,7 +598,7 @@ class DataHub:
             if order == -1 and not include_input_table:
                 continue
 
-            yield order, name, cls._table_arguments(name) if order >= 0 else []
+            yield order, name, list(cls._table_info[name].depends) if order >= 0 else []
 
     def _validate_inputs(self, validator: SchemaValidator) -> None:
         validated = {}
@@ -661,24 +612,21 @@ class DataHub:
                 validated[name] = replace(node, table=table)
         self.tables.update(validated)
 
-    def _run_table(
-        self, name: str, arguments: list[str], validator: SchemaValidator | None
-    ) -> pl.DataFrame:
-        method = getattr(self, name)
+    def _run_table(self, info: _TableInfo, validator: SchemaValidator | None) -> pl.DataFrame:
         inputs = []
-        location = f"{type(self).__name__}.{name}"
-        for argument in arguments:
+        location = f"{type(self).__name__}.{info.name}"
+        for argument in info.depends:
             frame = self.get(argument, allow_skipped=False).table
-            if validator and (schema := self.get_schema(name, argument=argument)):
+            if validator and (schema := info.argument_schemas.get(argument)):
                 frame = validator.validate(frame, schema, f"{location} argument {argument!r}")
             inputs.append(frame)
 
-        result = method(*inputs)
-        if validator and (schema := self.get_schema(name)):
-            result = validator.validate(result, schema, f"{location} return value")
+        result = getattr(self, info.name)(*inputs)
+        if validator and info.schema:
+            result = validator.validate(result, info.schema, f"{location} return value")
             # Coercion can turn distinct keys such as "1" and "01" into duplicates.
-            if keys := get_metadata(method, "keys"):
-                validate_table_keys(result, keys, get_metadata(method, "is_validate_unique"), name)
+            if info.keys:
+                validate_table_keys(result, info.keys, info.is_validate_unique, info.name)
         return result
 
     def create_tables(self):
@@ -692,27 +640,24 @@ class DataHub:
         if validator:
             self._validate_inputs(validator)
         for _, name, arg_table_names in self.collect_table_and_arguments(self.table_order):
-            # data processing function
-            process_fn = getattr(self, name)
-
-            # Collect argument tables that do not exist
+            info = self._table_info[name]
             missing_tables = [
                 t
                 for t in arg_table_names
                 if t not in self.tables or isinstance(self.tables[t], EmptyDataNode)
             ]
             if missing_tables:
-                if get_metadata(process_fn, "is_optional"):
+                if info.is_optional:
                     logger.debug(
                         f"Process '{name}' is skipped, because these tables are not found: "
                         f"{missing_tables}"
                     )
                     self.tables[name] = EmptyDataNode(
                         name=name,
-                        join=self.table_join_info[name],
-                        keys=self.table_join_keys.get(name),
+                        join=info.join,
+                        keys=info.keys,
                         is_optional=True,
-                        metadata=get_metadata(process_fn, "metadata"),
+                        metadata=info.metadata,
                     )
                 else:
                     details = [
@@ -728,13 +673,12 @@ class DataHub:
                         f"are unavailable: {', '.join(details)}."
                     )
             else:
-                table = self._run_table(name, arg_table_names, validator)
                 self.tables[name] = DataNode(
-                    table,
-                    self.table_join_keys.get(name),
-                    join=self.table_join_info[name],
+                    table=self._run_table(info, validator),
+                    keys=info.keys,
+                    join=info.join,
                     name=name,
-                    metadata=get_metadata(process_fn, "metadata"),
+                    metadata=info.metadata,
                 )
 
         # Validate to self.tables is not empty.

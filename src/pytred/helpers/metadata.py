@@ -5,7 +5,6 @@ from textwrap import dedent
 from typing import cast
 
 from pytred.data_hub import DataHub
-from pytred.helpers.decorator import get_metadata
 
 
 def _source_location(obj) -> dict | None:
@@ -75,36 +74,26 @@ def get_datahub_metadata(hub_class: type[DataHub]) -> dict:
     metadata_datahub["source"] = hub_source
 
     tables: list[dict] = []
-    table_order = hub_class.registered_tables_order
-    seen = set(hub_class.input_tables) | set(table_order)
-    for name, input_defs in hub_class.input_tables.items():
-        metadata = input_defs["marker"].metadata
+    seen = set(hub_class._table_info)
+    for name, info in hub_class._table_info.items():
+        generated = info.kind == "process"
+        metadata = info.metadata
         tables.append(
             {
-                "order": -1,
+                "order": info.order,
                 "name": name,
-                "depends": [],
-                "is_optional": None,
+                "depends": list(info.depends),
+                "is_optional": info.is_optional if generated else None,
                 "metadata_status": "defined" if metadata is not None else "unset",
                 "metadata": metadata.model_dump(mode="json") if metadata is not None else None,
-                "source": input_sources.get(name),
+                "source": (
+                    _source_location(getattr(hub_class, name))
+                    if generated
+                    else input_sources.get(name)
+                ),
             }
         )
-    for order, table_name, depends in hub_class.collect_table_and_arguments(table_order):
-        function = getattr(hub_class, table_name)
-        metadata = get_metadata(function, "metadata")
-        tables.append(
-            {
-                "order": order,
-                "name": table_name,
-                "depends": depends,
-                "is_optional": get_metadata(function, "is_optional"),
-                "metadata_status": "defined" if metadata is not None else "unset",
-                "metadata": metadata.model_dump(mode="json") if metadata is not None else None,
-                "source": _source_location(function),
-            }
-        )
-        for source in depends:
+        for source in info.depends:
             if source not in seen:
                 tables.append(
                     {
