@@ -4,22 +4,17 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
-import inspect
-import sys
 from types import MappingProxyType
 from typing import Literal
-from typing import get_type_hints
 
 from pytred._schema import Schema
 from pytred._schema import frame_schema
+from pytred._schema import method_schemas
+from pytred._schema import method_signature
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
 from pytred._types import Root
 from pytred.metadata import TableMetadata
-
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -62,27 +57,20 @@ class _TableInfo:
 
         Resolve annotations in the namespace of the declaring class ``owner``.
         """
-        # The class name is not bound in the module until __init_subclass__ returns.
-        namespace = {**vars(owner), owner.__name__: owner}
-        original = inspect.unwrap(method)
-        if sys.version_info >= (3, 14):
-            signature = inspect.signature(method, annotation_format=Format.FORWARDREF)
-            hints = get_type_hints(original, localns=namespace, format=Format.FORWARDREF)
-        else:
-            signature = inspect.signature(method)
-            hints = get_type_hints(original, localns=namespace)
-        parameters = tuple(signature.parameters)
+        schemas = method_schemas(method, owner)
+        parameters = tuple(method_signature(method).parameters)
         if parameters and parameters[0] in ("self", "cls"):
             parameters = parameters[1:]
-        schemas = {arg: model for arg in parameters if (model := frame_schema(hints.get(arg)))}
         return cls(
             name=name,
             kind="process",
             metadata=meta["metadata"],
-            schema=frame_schema(hints.get("return")),
+            schema=schemas.get("return"),
             declared_order=meta["table_process_order"],
             depends=parameters,
-            argument_schemas=MappingProxyType(schemas),
+            argument_schemas=MappingProxyType(
+                {arg: schemas[arg] for arg in parameters if arg in schemas}
+            ),
             join=meta["join"],
             keys=meta["keys"],
             is_optional=meta["is_optional"],

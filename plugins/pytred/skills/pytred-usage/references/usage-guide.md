@@ -178,7 +178,7 @@ class Scores(pa.DataFrameModel):
     score: float = pa.Field(ge=0)
 
 
-class ScoreHub(DataHub, validate_schemas=True):
+class ScoreHub(DataHub):
     rows: Annotated[DataFrame[Scores], Root(metadata=None)]
 
     @polars_table()
@@ -191,16 +191,18 @@ assert ScoreHub.get_schema("accepted") is Scores
 assert ScoreHub().execute(rows=pl.DataFrame({"score": [2.0]})).rows() == [(2.0,)]
 ```
 
-Omit `validate_schemas=True` for annotations alone. Subclasses inherit this
-setting and can switch checks off with `validate_schemas=False`. With checks
-on, input models apply after preparation. Converted inputs and method results
+Each `DataFrame[Model]` annotation triggers validation automatically. Use
+`pl.DataFrame` to skip Pandera for a particular value. Method arguments and
+returns can also be unannotated. Direct calls validate the method's arguments
+and return value. During `execute()`, input models apply after preparation.
+Converted inputs and method results
 are stored for this run. A consumer's argument model applies only to the frame
 passed to that method. Validation reuses the result for the same frame and
 model within one run. Treat frames as read-only.
 
 Check `SchemaValidationError.__cause__` for the underlying error. A failed
-return check stops execution before registration. Skipped steps, direct
-method calls and the final joined result bypass hub schema checks.
+return check stops execution before registration. Skipped steps and the
+final joined result bypass hub schema checks.
 
 ## Inspect and Debug
 

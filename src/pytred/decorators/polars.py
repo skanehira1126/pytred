@@ -9,10 +9,15 @@ import inspect
 from logging import getLogger
 from typing import ParamSpec
 from typing import TypeVar
+from typing import cast
 from typing import overload
 
 import polars as pl
 
+from pytred._schema import Schema
+from pytred._schema import method_schemas
+from pytred._schema import method_signature
+from pytred._schema import table_validator
 from pytred._types import PolarsJoinMethod
 from pytred._types import validate_polars_join
 from pytred.exceptions import DuplicatedError
@@ -25,7 +30,7 @@ Frame = TypeVar("Frame", bound=pl.DataFrame)
 
 
 logger = getLogger(__name__)
-_pending_schema: ContextVar[Callable | None] = ContextVar("pending_schema", default=None)
+_active_table: ContextVar[Callable | None] = ContextVar("active_table", default=None)
 
 
 def _polars_manual_table(order: int, *keys: str) -> tuple[int, tuple[str, ...]]:
@@ -84,19 +89,25 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
-def call_before_schema_validation(
-    method: Callable[..., Frame], inputs: Sequence[pl.DataFrame]
+def _call_with_schemas(
+    method: Callable[P, Frame], schemas: dict[str, Schema], /, *args: P.args, **kwargs: P.kwargs
 ) -> Frame:
-    """Call ``method`` with ``inputs`` and return its frame for Pandera to convert.
+    """Apply ``schemas`` to the supplied arguments and result of ``method``."""
+    validator = table_validator()
+    location = method.__qualname__.split("<locals>.")[-1]
+    bound = method_signature(method).bind(*args, **kwargs)
+    bound.apply_defaults()
+    for name, frame in bound.arguments.items():
+        if schema := schemas.get(name):
+            bound.arguments[name] = validator.validate(
+                frame, schema, f"{location} argument {name!r}"
+            )
 
-    Defer only this method's output checks. Other decorated functions called
-    inside the method still validate their own results.
-    """
-    token = _pending_schema.set(inspect.unwrap(method))
-    try:
-        return method(*inputs)
-    finally:
-        _pending_schema.reset(token)
+    result = method(*bound.args, **bound.kwargs)
+    if schema := schemas.get("return"):
+        validate_table_keys(result, (), method.__name__)
+        return cast(Frame, validator.validate(result, schema, f"{location} return value"))
+    return result
 
 
 def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
@@ -128,8 +139,8 @@ def validate_unique(
 
     Use ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above or
     below a table decorator. The check applies to the method output, including
-    intermediate tables, independently of any join. DataHub checks each key
-    once, after any return schema conversion. Direct calls check the raw result.
+    intermediate tables, independently of any join. Each check runs once,
+    after any return schema conversion, including on direct calls.
 
     Parameters
     ----------
@@ -166,7 +177,7 @@ def validate_unique(
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the checked result of calling the method with ``args`` and ``kwargs``."""
             frame = func(*args, **kwargs)
-            if _pending_schema.get() is not original:
+            if _active_table.get() is not original:
                 validate_unique_keys(frame, keys, func.__name__)
             return frame
 
@@ -206,6 +217,9 @@ def polars_table(
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
+    Pandera Polars ``DataFrame[Model]`` annotations validate arguments and
+    return values on both direct calls and pipeline runs. Use ``pl.DataFrame``
+    or omit the annotation to skip Pandera for a particular value.
 
     Parameters
     ----------
@@ -251,13 +265,24 @@ def polars_table(
         """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
         original = inspect.unwrap(func)
+        inner_checks = getattr(func, "__pytred_unique_keys__", ())
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
-            """Return the frame from ``func(*args, **kwargs)`` after checking its join columns."""
-            df = func(*args, **kwargs)
-            join_keys = () if _pending_schema.get() is original else keys
-            validate_table_keys(df, join_keys, func.__name__)
+            """Apply any declared schemas and check the resulting join columns."""
+            # Only defer @validate_unique decorators inside this table's wrapper.
+            token = _active_table.set(original)
+            try:
+                schemas = method_schemas(_wrapper)
+                if schemas:
+                    df = _call_with_schemas(func, schemas, *args, **kwargs)
+                else:
+                    df = func(*args, **kwargs)
+            finally:
+                _active_table.reset(token)
+            validate_table_keys(df, keys, func.__name__)
+            for columns in inner_checks:
+                validate_unique_keys(df, columns, func.__name__)
             return df
 
         _set_table_metadata_to_function(
