@@ -57,6 +57,11 @@ def test_reject_invalid_order(order):
         polars_table(order)
 
 
+def test_reject_duplicate_positional_and_keyword_order():
+    with pytest.raises(TypeError, match="order"):
+        polars_table(1, order=0)
+
+
 @pytest.mark.parametrize(
     "keys, join",
     [(("id",), None), (("id",), "cross"), ((), "left")],
@@ -76,8 +81,9 @@ def test_reject_non_dataframe_return():
         table()
 
 
-def test_reject_missing_key_column():
-    @polars_table(0, "id", "day", join="left", is_validate_unique=False)
+@pytest.mark.parametrize("order", [(0,), ()], ids=["explicit", "automatic"])
+def test_reject_missing_key_column(order):
+    @polars_table(*order, "id", "day", join="left", is_validate_unique=False)
     def table():
         return pl.DataFrame({"id": [1], "value": [10]})
 
@@ -85,8 +91,9 @@ def test_reject_missing_key_column():
         table()
 
 
-def test_uniqueness_applies_to_complete_key_and_excludes_payload_columns():
-    @polars_table(0, "id", "day", join="left")
+@pytest.mark.parametrize("order", [(0,), ()], ids=["explicit", "automatic"])
+def test_uniqueness_applies_to_complete_key_and_excludes_payload_columns(order):
+    @polars_table(*order, "id", "day", join="left")
     def observations(frame):
         return frame
 

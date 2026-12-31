@@ -14,11 +14,11 @@ for that run.
   become dependencies with `join=None`. Positional DataNodes carry their own
   names, keys and join strategies.
 - A method decorated with `@polars_table` produces one table named after the
-  method. Its parameter names refer to inputs or earlier results. Within a class, give producers a lower
-  order than their consumers.
+  method. Its parameter names refer to inputs or earlier results. Put producers
+  before consumers or use [automatic ordering](decorators.md#table-methods) in 1.3.0+.
 - To extend an existing hub, subclass one hub and give each added table a fresh
-  method name. Inherited tables execute and join first, so the subclass can
-  restart its order at zero and read inherited intermediate tables. Hub inheritance
+  method name. The subclass can restart numbering at zero and read inherited
+  intermediate tables. Hub inheritance
   requires pytred 1.1.0 or later.
 - A non-None join adds the table to the root. A table with `join=None` stays
   available for later methods. The optional `filter=pl.Expr` runs after the joins

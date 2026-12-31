@@ -5,7 +5,7 @@ pytred. Use the patterns below to extend it.
 
 ## Reuse an intermediate table
 
-Give each producer a lower execution order than the methods that consume it.
+When numbering every step, give each producer a lower order than its consumers.
 Method parameter names refer to input tables or earlier method results. A step
 with no join remains available to later steps without adding columns to the output.
 
@@ -46,6 +46,79 @@ result = hub.execute(
 
 `paid` is an intermediate table; only `totals` joins the root. Inspect either
 with `hub.get("paid").table` or `hub.get("totals").table` after execution.
+
+## Resolve execution order
+
+In pytred 1.3.0+, insert a step between two numbered methods without changing
+their numbers. Here `features` needs `racer_stats`, which needs `clean`.
+Only `features` joins the root.
+
+```python
+from typing import Annotated
+
+import polars as pl
+
+from pytred import DataHub
+from pytred._types import Input, Root
+from pytred.decorators import polars_table
+
+
+class RaceHub(DataHub):
+    entries: Annotated[pl.DataFrame, Root(metadata=None)]
+    racers: Annotated[pl.DataFrame, Input(metadata=None)]
+
+    @polars_table(0)
+    def clean(self, racers):
+        return racers.select("racer_id", "score")
+
+    @polars_table(1, "race_id", "boat_no", join="left")
+    def features(self, entries, racer_stats):
+        return entries.join(racer_stats, on="racer_id", how="left").select(
+            "race_id", "boat_no", "mean_score"
+        )
+
+    @polars_table()
+    def racer_stats(self, clean):
+        return clean.group_by("racer_id").agg(mean_score=pl.col("score").mean())
+
+
+assert RaceHub.registered_tables_order == {"clean": 0, "racer_stats": 1, "features": 2}
+hub = RaceHub()
+result = hub.execute(
+    entries=pl.DataFrame({"race_id": [7], "boat_no": [1], "racer_id": [9]}),
+    racers=pl.DataFrame({"racer_id": [9, 9], "score": [2.0, 4.0]}),
+)
+assert hub.get("racer_stats").table.rows() == [(9, 3.0)]
+assert result.rows() == [(7, 1, 9, 3.0)]
+```
+
+To omit every number, change `clean` to `@polars_table()` and `features` to
+`@polars_table("race_id", "boat_no", join="left")`. The same dependencies
+give the same result. The first string is part of the join key.
+
+Omitting even one number, including in a parent, resolves the entire pipeline
+at class definition. Smaller numbers precede larger ones within each class.
+Numbered parent steps precede numbered child steps. Equal numbers allow
+dependencies to decide. A parent step can use a table produced by its child.
+
+Pytred registers parent methods first, alphabetically within each class.
+`TopologicalSorter.static_order()` schedules all currently ready steps before
+those they unlock. For example, if parent step `b` needs `a` and child step
+`c` is independent, omitting all numbers gives `a → c → b`.
+A cycle or conflicting numbers raise `ValueError` with the path. Check
+`registered_tables_order` or `pytred metadata` without loading any data.
+
+### When join order matters
+
+Joins follow execution order, excluding skipped steps and `join=None`.
+For a root and results with IDs `[1, 2]` and eligible IDs `[1]`, joining
+results with `right` and then eligible IDs with `semi` leaves `[1]`.
+Reversing them brings ID 2 back. To keep just ID 1, give results
+`@polars_table(0, "id", join="right")` and eligibility
+`@polars_table(1, "id", join="semi")`. Other steps can stay unnumbered.
+Join keys do not establish dependencies. If a method needs another table's
+columns, accept that table as a parameter and join inside the method.
+Use `post_step()` with `select()` to set the final column order.
 
 ## Use a fixed table
 
@@ -174,9 +247,11 @@ returns an `EmptyDataNode` for skipped steps; an unregistered name raises
 
 Subclass a single existing hub to append tables. Give each new table a fresh
 method name. Inherited table methods, fixed tables and input hooks cannot be shadowed.
-Inherited tables run and join first. Within the subclass,
+When every step is numbered, inherited tables run and join first. Within the subclass,
 `@polars_table(order, ...)` orders its own tables, so numbering can restart at
-zero. The final joins are followed by one call to `post_step()`.
+zero. Ties run in alphabetical order. For unnumbered steps, see
+[execution order](#resolve-execution-order). The final joins are followed by
+one call to `post_step()`.
 
 ## Combine pipelines
 

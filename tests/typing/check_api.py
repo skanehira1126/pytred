@@ -14,6 +14,14 @@ from pytred.decorators.polars import validate_raw_inputs
 
 
 class TypedHub(DataHub):
+    @polars_table("id", "day", join="left")
+    def automatic(self, rows: pl.DataFrame) -> pl.DataFrame:
+        return rows
+
+    @polars_optional_table()
+    def omitted(self, rows: pl.DataFrame) -> pl.DataFrame:
+        return rows
+
     @polars_table(0)
     def regular(self, rows: pl.DataFrame) -> pl.DataFrame:
         return rows
@@ -36,6 +44,10 @@ class TypedHub(DataHub):
 
 
 def check_calls(hub: TypedHub, rows: pl.DataFrame, allow: bool) -> None:
+    assert_type(hub.automatic(rows=rows), pl.DataFrame)
+    assert_type(hub.omitted(rows=rows), pl.DataFrame)
+    hub.automatic(1)  # type: ignore[arg-type]
+    hub.omitted(1)  # type: ignore[arg-type]
     assert_type(hub.regular(rows=rows), pl.DataFrame)
     assert_type(hub.optional(rows=rows), pl.DataFrame)
     assert_type(hub.generic(rows=rows), pl.DataFrame)
