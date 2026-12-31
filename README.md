@@ -6,6 +6,8 @@ produces a table. Method arguments name its dependencies, and the decorator
 specifies how to join its output to the root table. With pytred 1.3.0+,
 [omit the order on any step](docs/guides/pipelines.md#resolve-execution-order)
 to compute the execution order from dependencies and the remaining numbers.
+You can also [declare Pandera schemas](docs/guides/schemas.md) on individual
+tables and enable runtime validation per hub.
 
 ## Quick start
 
@@ -63,9 +65,8 @@ Use `@fixed_table("customers")` to reload on each run or
 one hub instance. The decorator works with both `Root` and `Input` fields.
 
 For a full outer join, use `join="full"` with a decorator or a `DataNode`.
-Migrate existing `join="outer"` declarations to `join="full"`. The installed
-Polars version must support the selected strategy (`full` from 0.20.29 and
-`right` from 1.1.0).
+Migrate existing `join="outer"` declarations to `join="full"`. pytred 1.3.0+
+installs Polars 1.20+ and Pandera 0.34+ with its Polars integration.
 
 Each call clears the previous run's tables. After execution,
 `hub.get("totals").table` returns the intermediate result. After a processing

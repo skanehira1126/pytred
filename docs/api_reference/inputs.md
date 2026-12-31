@@ -40,6 +40,8 @@ automatically. In this example, the output is the `customers` table.
 needed, or a [TableMetadata](metadata.md) instance. Metadata describes the input;
 it does not validate DataFrame contents. Use `validate_raw_inputs` for runtime
 checks and `prepare_input` for input transformations; see [decorators](decorators.md).
+To describe and validate the prepared columns, use a
+[Pandera model](../guides/schemas.md) inside `Annotated`.
 
 A positional `DataNode` can supply a declared non-root input while retaining
 its own metadata and join settings. Supply a non-fixed root by keyword.

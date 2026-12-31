@@ -23,6 +23,7 @@ nav:
   - Get started: getting-started.md
   - User guide:
       - Build a pipeline: guides/pipelines.md
+      - Type and validate tables: guides/schemas.md
       - Explore the graph: tutorials/visualization.md
       - Describe your data: api_reference/metadata.md
       - Troubleshoot a run: guides/troubleshooting.md

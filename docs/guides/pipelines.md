@@ -95,6 +95,8 @@ assert result.rows() == [(7, 1, 9, 3.0)]
 To omit every number, change `clean` to `@polars_table()` and `features` to
 `@polars_table("race_id", "boat_no", join="left")`. The same dependencies
 give the same result. The first string is part of the join key.
+To specify the columns these methods need and return, see
+[Type and validate tables](schemas.md).
 
 Omitting even one number, including in a parent, resolves the entire pipeline
 at class definition. Smaller numbers precede larger ones within each class.
@@ -178,8 +180,7 @@ strategy. Return all declared join keys from the method. Keys are checked for
 uniqueness by default; decide whether repeated keys are intentional before
 setting `is_validate_unique=False`.
 
-Use `join="full"` for a full outer join. Polars must support the strategy you
-select: `full` requires Polars 0.20.29 or later, and `right` requires 1.1.0 or later.
+Use `join="full"` for a full outer join.
 Omit keys for `join=None` and `join="cross"`.
 
 To filter the final result, pass `filter=pl.col("total").is_not_null()` to

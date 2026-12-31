@@ -156,6 +156,52 @@ Metadata describes tables and columns independently of the values supplied at
 runtime. A supplied DataNode retains its own metadata. CLI inspection and the
 input nodes in the viewer use the class declarations. See the [CLI guide](cli-guide.md).
 
+## Pandera schemas
+
+pytred 1.3.0+ includes Pandera. Use `pl.DataFrame` for untyped tables.
+For typed inputs, method arguments and return values, use the Polars
+`DataFrame` from Pandera. Define models at module scope for deferred annotations.
+
+```python
+from typing import Annotated
+
+import pandera.polars as pa
+from pandera.typing.polars import DataFrame
+import polars as pl
+
+from pytred import DataHub
+from pytred._types import Root
+from pytred.decorators import polars_table
+
+
+class Scores(pa.DataFrameModel):
+    score: float = pa.Field(ge=0)
+
+
+class ScoreHub(DataHub, validate_schemas=True):
+    rows: Annotated[DataFrame[Scores], Root(metadata=None)]
+
+    @polars_table()
+    def accepted(self, rows: DataFrame[Scores]) -> DataFrame[Scores]:
+        return rows
+
+
+assert ScoreHub.get_schema("accepted", argument="rows") is Scores
+assert ScoreHub.get_schema("accepted") is Scores
+assert ScoreHub().execute(rows=pl.DataFrame({"score": [2.0]})).rows() == [(2.0,)]
+```
+
+Omit `validate_schemas=True` for annotations alone. Subclasses inherit this
+setting and can switch checks off with `validate_schemas=False`. With checks
+on, input models apply after preparation. Converted inputs and method results
+are stored for this run. A consumer's argument model applies only to the frame
+passed to that method. Validation reuses the result for the same frame and
+model within one run. Treat frames as read-only.
+
+Check `SchemaValidationError.__cause__` for the underlying error. A failed
+return check stops execution before registration. Skipped steps, direct
+method calls and the final joined result bypass hub schema checks.
+
 ## Inspect and Debug
 
 Use `hub.get(name)` on the instance that ran the pipeline. In pytred 1.2.0+,

@@ -86,7 +86,8 @@ Import `validate_raw_inputs` and `prepare_input` from
 1. Register inputs and check required declarations.
 2. Run all `@validate_raw_inputs` methods on raw inputs.
 3. Run `@prepare_input("target")` methods on raw inputs, then register their replacements together.
-4. Run table methods, join tables, call `post_step(df)`, and apply the output filter.
+4. If enabled, validate prepared inputs with [Pandera](usage-guide.md#pandera-schemas).
+5. Run table methods, join tables, call `post_step(df)`, and apply the output filter.
 
 Validator parameters name raw inputs. Return `None` on success; raise an
 exception to stop execution. A prepare hook also names its raw dependencies
