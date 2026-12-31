@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator
 from collections.abc import Sequence
 from dataclasses import replace
@@ -210,6 +211,11 @@ class DataHub:
 
     @classmethod
     def _resolve_table_order(cls, orders: DeclaredOrders) -> TableExecutionOrders:
+        """Return execution positions from the per-table numbers in ``orders``.
+
+        Preserve explicit numbers unless one is missing. In that case, resolve
+        dependencies and raise ValueError on cycles.
+        """
         numbered = {name: order for name, order in orders.items() if order is not None}
         if len(numbered) == len(orders):
             return numbered
@@ -218,9 +224,9 @@ class DataHub:
         for name in orders:
             sorter.add(name, *(arg for arg in cls._table_arguments(name) if arg in orders))
 
-        groups: dict[int, list[str]] = {}
+        groups: defaultdict[int, list[str]] = defaultdict(list)
         for name, order in numbered.items():
-            groups.setdefault(order, []).append(name)
+            groups[order].append(name)
         for earlier, later in pairwise(sorted(groups)):
             for name in groups[later]:
                 sorter.add(name, *groups[earlier])
