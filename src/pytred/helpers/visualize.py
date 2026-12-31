@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from typing import Literal
 
 from pytred._types import Root
+from pytred.data_node import EmptyDataNode
 from pytred.helpers.decorator import get_metadata
 
 
@@ -220,9 +221,12 @@ def collect_dataflow_elements(datahub: DataHub) -> list[dict]:
         for index, (order, name, _) in enumerate(processes)
     ]
     nodes.extend(process_nodes)
-    join_nodes, join_edges, last_base = _build_join_path(
-        [*effective.values(), *process_nodes], base
-    )
+    active = [
+        node
+        for node in process_nodes
+        if not isinstance(datahub.tables.get(node["label"]), EmptyDataNode)
+    ]
+    join_nodes, join_edges, last_base = _build_join_path([*effective.values(), *active], base)
     identifiers = {name: node["id"] for name, node in effective.items()}
     identifiers.update({node["label"]: node["id"] for node in process_nodes})
     missing_nodes, dependencies = _build_dependencies(processes, identifiers)

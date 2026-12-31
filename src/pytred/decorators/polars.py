@@ -5,6 +5,7 @@ from functools import partial
 from functools import wraps
 from logging import getLogger
 from typing import ParamSpec
+from typing import overload
 
 import polars as pl
 
@@ -21,14 +22,18 @@ P = ParamSpec("P")
 logger = getLogger(__name__)
 
 
-def _validate_signature(order: int, keys: tuple[str, ...], join: PolarsJoinMethod | None = None):
-    validate_polars_join(join)
-    if not isinstance(order, int):
-        raise ValueError("order must be int.")
-    if isinstance(order, int) and order < 0:
-        # -1 is used by DataHub
-        raise ValueError("order must be more than 0.")
+def _polars_manual_table(order: int, *keys: str) -> tuple[int, tuple[str, ...]]:
+    if not isinstance(order, int) or order < 0:
+        raise ValueError("order must be a non-negative integer.")
+    return order, keys
 
+
+def _polars_auto_table(*keys: str) -> tuple[None, tuple[str, ...]]:
+    return None, keys
+
+
+def _validate_signature(keys: tuple[str, ...], join: PolarsJoinMethod | None):
+    validate_polars_join(join)
     if (join is None or join in ["cross"]) and (len(keys) >= 1 and keys[0] is not None):
         raise ValueError("When 'join' is None or 'cross', keys must be empty.")
     if (join is not None and join not in ["cross"]) and (len(keys) == 0 or keys[0] is None):
@@ -37,7 +42,7 @@ def _validate_signature(order: int, keys: tuple[str, ...], join: PolarsJoinMetho
 
 def _set_table_metadata_to_function(
     wrapper,
-    order: int,
+    order: int | None,
     join: PolarsJoinMethod | None,
     keys: tuple[str, ...],
     is_optional: bool,
@@ -74,9 +79,30 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
+@overload
 def polars_table(
     order: int,
     *keys: str,
+    join: PolarsJoinMethod | None = None,
+    is_validate_unique: bool = True,
+    is_optional: bool = False,
+    metadata: TableMetadata | None = None,
+) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+
+
+@overload
+def polars_table(
+    *keys: str,
+    join: PolarsJoinMethod | None = None,
+    is_validate_unique: bool = True,
+    is_optional: bool = False,
+    metadata: TableMetadata | None = None,
+) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+
+
+def polars_table(
+    *keys,
+    order: int | None = None,
     join: PolarsJoinMethod | None = None,
     is_validate_unique: bool = True,
     is_optional: bool = False,
@@ -88,8 +114,10 @@ def polars_table(
 
     Parameters
     ----------
-    order : int
-        Non-negative execution order. Producers must run before their consumers.
+    order : int, optional
+        Non-negative execution order. Omit on any step to resolve dependencies
+        for the whole hub, respecting the relative order of numbered steps.
+        Use `@polars_table()` or `@polars_table("id", join="left")` to omit it.
     keys : str
         Join column names returned by the method. Omit keys for `join=None`
         and `join="cross"`; other joins require at least one key.
@@ -115,7 +143,15 @@ def polars_table(
         The order is not a non-negative integer, the join strategy is unknown,
         or the keys are incompatible with the join strategy.
     """
-    _validate_signature(order, keys, join)
+    if order is not None:
+        if keys:
+            raise TypeError("Pass order before the join keys or use order= without keys.")
+        order, keys = _polars_manual_table(order)
+    elif keys and not isinstance(keys[0], str):
+        order, keys = _polars_manual_table(*keys)
+    else:
+        order, keys = _polars_auto_table(*keys)
+    _validate_signature(keys, join)
 
     def decorator(func: Callable[P, pl.DataFrame]) -> Callable[P, pl.DataFrame]:
         """
@@ -157,12 +193,11 @@ def polars_table(
                         f"found {df.columns}."
                     )
 
-                if is_validate_unique:
-                    if len(df.unique(subset=keys)) != len(df):
-                        raise DuplicatedError(
-                            f"There are duplicate values based on the specified keys {keys} "
-                            f"returned by {func.__name__}."
-                        )
+                if is_validate_unique and len(df.unique(subset=keys)) != len(df):
+                    raise DuplicatedError(
+                        f"There are duplicate values based on the specified keys {keys} "
+                        f"returned by {func.__name__}."
+                    )
             return df
 
         _set_table_metadata_to_function(

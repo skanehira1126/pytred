@@ -3,7 +3,9 @@ Python Tools for Refinement and Enhancement of Data
 
 Define a Polars pipeline as a subclass of `DataHub`. Each decorated method
 produces a table. Method arguments name its dependencies, and the decorator
-specifies its execution order and how to join its output to the root table.
+specifies how to join its output to the root table. With pytred 1.3.0+,
+[omit the order on any step](docs/guides/pipelines.md#resolve-execution-order)
+to compute the execution order from dependencies and the remaining numbers.
 
 ## Quick start
 

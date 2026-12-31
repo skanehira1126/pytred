@@ -4,17 +4,26 @@
 
 Import `polars_table` from `pytred.decorators`. A decorated method returns a
 Polars DataFrame and produces a table named after the method. Its parameters
-name input or previously generated tables; inherited tables run first, followed by the tables
-declared in the subclass in numeric `order`.
+name inputs or generated tables. When every method has a number, inherited
+tables run first, then local tables in numeric order, breaking ties by name.
 
 | Argument | Contract |
 | --- | --- |
-| `order` | Required nonnegative integer; put producers before consumers. |
+| `order` | Nonnegative integer. Optional in pytred 1.3.0+. |
 | `*keys` | Positional column names, including multiple names for a composite key. Required for keyed joins; omit for `join=None` or `"cross"`. |
 | `join=None` | Keep the result as an intermediate dependency. To join it to the root, choose `inner`, `left`, `right`, `full`, `semi`, `anti`, or `cross`. Availability also depends on the installed Polars version. |
 | `is_validate_unique=True` | Reject duplicate combinations of keys in the returned table. Set to `False` only when repeated keys and their effect on joined rows are intended. Key presence is still checked. |
 | `is_optional=False` | Missing or skipped dependencies raise `TableNotFoundError`. With `True`, skip the method and register an `EmptyDataNode`. An empty DataFrame is an available dependency; exceptions raised inside the method are not suppressed. |
 | `metadata=None` | Optional `TableMetadata` describing the generated table; see [metadata definitions](usage-guide.md#define-table-metadata). |
+
+In 1.3.0+, use `@polars_table()` or `@polars_table("id", join="left")` on
+any step to resolve the entire hub at class definition. Arguments define
+dependencies. Numbered steps keep their relative order, parent groups first.
+Ready steps run before the steps they unlock, even across subclasses.
+A child can supply a table required by a parent step.
+Inspect `Hub.registered_tables_order` without running the hub. Joins follow
+that order. Number order-sensitive joins explicitly, especially when a
+`right` or `full` join could bring back rows excluded by a previous join.
 
 A non-DataFrame return raises `InvalidReturnValueError`, missing key columns
 raise `ValueError`, and duplicate keys raise `DuplicatedError` when uniqueness

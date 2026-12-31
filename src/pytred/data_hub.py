@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator
 from collections.abc import Sequence
 from dataclasses import replace
+from graphlib import CycleError
+from graphlib import TopologicalSorter
 import inspect
+from itertools import pairwise
 from logging import getLogger
 from typing import Annotated
 from typing import ClassVar
@@ -34,6 +38,7 @@ logger = getLogger(__name__)
 TableJoinMethod = dict[str, PolarsJoinMethod | None]
 TableJoinKeys = dict[str, Sequence[str]]
 TableExecutionOrders = dict[str, int]
+DeclaredOrders = dict[str, int | None]
 PrepareFunctions = dict[str, str]
 ValidateFunctions = list[str]
 
@@ -51,8 +56,9 @@ class DataHub:
     Define a pipeline by subclassing DataHub or an existing hub. Mark one required input
     with ``Annotated[pl.DataFrame, Root(...)]`` to select the base for joins.
     Mark other required inputs with ``Input(...)``. Each processing method receives
-    tables by parameter name and runs in the order set by its ``@polars_table``
-    decorator. The class keyword ``metadata`` describes the final output.
+    tables by parameter name. Omit the order on any ``@polars_table`` to resolve
+    dependencies when defining the class. The class keyword ``metadata``
+    describes the final output.
 
     Use ``@fixed_table("name")`` to load an input on each run or
     ``@fixed_table("name", cache=True)`` to load it once per hub instance.
@@ -83,6 +89,7 @@ class DataHub:
     table_join_info: TableJoinMethod | None = None
     table_join_keys: TableJoinKeys | None = None
     registered_tables_order: ClassVar[TableExecutionOrders] = {}
+    _order_constraints: ClassVar[DeclaredOrders] = {}
     prepare_functions: PrepareFunctions
     validate_functions: ValidateFunctions
 
@@ -114,7 +121,7 @@ class DataHub:
         (
             table_join_info,
             table_join_keys,
-            table_order,
+            declared_orders,
             cls.prepare_functions,
             cls.validate_functions,
             cls._fixed_tables,
@@ -130,17 +137,57 @@ class DataHub:
 
         cls.input_tables = cls._collect_inputs()
 
-        if conflicts := cls.input_tables.keys() & table_order.keys():
+        if conflicts := cls.input_tables.keys() & declared_orders.keys():
             raise ValueError(f"Input tables conflict with processing methods: {sorted(conflicts)}")
 
         cls.table_join_info = table_join_info
         cls.table_join_keys = table_join_keys
-        inherited = parent.registered_tables_order
-        offset = max(inherited.values(), default=-1) + 1
-        cls.registered_tables_order = inherited.copy()
-        cls.registered_tables_order.update(
-            {name: offset + order for name, order in table_order.items() if name not in inherited}
-        )
+
+        # Inherit explicit numbers, never the positions assigned by automatic ordering.
+        orders = parent._order_constraints.copy()
+        offset = max((n for n in orders.values() if n is not None), default=-1) + 1
+        for name, order in declared_orders.items():
+            if name not in orders:
+                orders[name] = None if order is None else offset + order
+        cls._order_constraints = orders
+        cls.registered_tables_order = cls._resolve_table_order(orders)
+
+    @classmethod
+    def _table_arguments(cls, name: str) -> list[str]:
+        names = list(inspect.signature(getattr(cls, name)).parameters)
+        if names and names[0] in ("self", "cls"):
+            return names[1:]
+        return names
+
+    @classmethod
+    def _resolve_table_order(cls, orders: DeclaredOrders) -> TableExecutionOrders:
+        """Return execution positions from the per-table numbers in ``orders``.
+
+        Preserve explicit numbers unless one is missing. In that case, resolve
+        dependencies and raise ValueError on cycles.
+        """
+        numbered = {name: order for name, order in orders.items() if order is not None}
+        if len(numbered) == len(orders):
+            return numbered
+
+        sorter: TopologicalSorter[str] = TopologicalSorter(dict.fromkeys(orders, ()))
+        for name in orders:
+            sorter.add(name, *(arg for arg in cls._table_arguments(name) if arg in orders))
+
+        groups: defaultdict[int, list[str]] = defaultdict(list)
+        for name, order in numbered.items():
+            groups[order].append(name)
+        for earlier, later in pairwise(sorted(groups)):
+            for name in groups[later]:
+                sorter.add(name, *groups[earlier])
+
+        try:
+            return {name: index for index, name in enumerate(sorter.static_order())}
+        except CycleError as error:
+            path = " -> ".join(error.args[1])
+            raise ValueError(
+                f"{cls.__name__} has a cycle in dependencies or order: {path}"
+            ) from error
 
     @classmethod
     def _collect_inputs(cls) -> dict[str, InputDefinition]:
@@ -257,7 +304,7 @@ class DataHub:
     ) -> tuple[
         TableJoinMethod,
         TableJoinKeys,
-        TableExecutionOrders,
+        DeclaredOrders,
         PrepareFunctions,
         ValidateFunctions,
         dict[str, str],
@@ -533,21 +580,7 @@ class DataHub:
             if order == -1 and not include_input_table:
                 continue
 
-            # Input tables do not have argments
-            arg_table_names = []
-            if order >= 0:
-                # get function arguments to check input tables
-                sig = inspect.signature(getattr(cls, name))
-
-                # Read arguments annotated with table information
-                # Skip the first argument if it's declared as self or cls
-                for idx, arg_name in enumerate(sig.parameters.keys(), 1):
-                    if idx == 1 and (arg_name == "self" or arg_name == "cls"):
-                        continue
-                    else:
-                        arg_table_names.append(arg_name)
-
-            yield order, name, arg_table_names
+            yield order, name, cls._table_arguments(name) if order >= 0 else []
 
     def create_tables(self):
         """
