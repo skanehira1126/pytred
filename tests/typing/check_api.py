@@ -18,26 +18,35 @@ from pytred.decorators.polars import validate_raw_inputs
 
 
 class Scores(pa.DataFrameModel):
+    """Describe the inputs to the typed aggregation."""
+
     score: float
 
 
 class Stats(pa.DataFrameModel):
+    """Give the aggregation result a model distinct from its input."""
+
     average: float
 
 
 class TypedHub(DataHub):
+    """Expose decorated methods whose parameter and return types mypy must preserve."""
+
     @polars_table(0)
     def average(self, rows: DataFrame[Scores]) -> DataFrame[Stats]:
+        """Return the mean score from rows as a frame with the Stats model."""
         return cast(DataFrame[Stats], rows.select(average=pl.col("score").mean()))
 
     @polars_table()
     @validate_unique("average")
     def report(self, average: DataFrame[Stats]) -> DataFrame[Stats]:
+        """Return ``average`` through both decorators with its model intact."""
         return average
 
     @validate_unique("id", "day")
     @polars_table("id", "day", join="left")
     def automatic(self, rows: pl.DataFrame) -> pl.DataFrame:
+        """Return plain Polars rows with the uniqueness check outside the table decorator."""
         return rows
 
     @polars_optional_table()
@@ -66,6 +75,7 @@ class TypedHub(DataHub):
 
 
 def check_schemas(hub: TypedHub, rows: DataFrame[Scores], stats: DataFrame[Stats]) -> None:
+    """Check that the hub accepts rows and stats only where their models match."""
     assert_type(hub.average(rows=rows), DataFrame[Stats])
     assert_type(hub.report(average=stats), DataFrame[Stats])
     hub.average(stats)  # type: ignore[arg-type]

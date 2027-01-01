@@ -28,28 +28,38 @@ from .fixtures.data_hub import RowsHub
 
 
 class Entry(pa.DataFrameModel):
+    """Identify the racer assigned to a boat in a race."""
+
     race_id: int
     boat_no: int
     racer_id: int
 
 
 class Racer(pa.DataFrameModel):
+    """Require a nonnegative score for each racer observation."""
+
     racer_id: int
     score: float = pa.Field(ge=0)
 
 
 class Stats(pa.DataFrameModel):
+    """Describe the mean score available for each racer."""
+
     racer_id: int
     mean_score: float
 
 
 class Feature(pa.DataFrameModel):
+    """Key the racer's mean score by race and boat for the final join."""
+
     race_id: int
     boat_no: int
     mean_score: float
 
 
 class Ids(pa.DataFrameModel):
+    """Coerce IDs to integers so distinct strings can map to the same key."""
+
     id: int = pa.Field(coerce=True)
 
 
@@ -57,9 +67,12 @@ class Ids(pa.DataFrameModel):
     "producer, consumer", [((0,), (1,)), ((), (1,)), ((), ())], ids=["manual", "mixed", "auto"]
 )
 def test_race_features_and_metadata_across_order_modes(producer, consumer):
+    """Preserve schemas, metadata and results across producer and consumer order settings."""
     details = TableMetadata(columns=(ColumnMetadata(name="mean_score", unit="points"),))
 
     class RaceHub(DataHub):
+        """Declare the consumer first to exercise ordering independently of declaration order."""
+
         entries: Annotated[DataFrame[Entry], Root(metadata=None)]
         racers: Annotated[DataFrame[Racer], Input(metadata=None)]
 
@@ -67,12 +80,14 @@ def test_race_features_and_metadata_across_order_modes(producer, consumer):
         def features(
             self, entries: DataFrame[Entry], racer_stats: DataFrame[Stats]
         ) -> DataFrame[Feature]:
+            """Match each boat in ``entries`` to its racer's mean score in ``racer_stats``."""
             return entries.join(racer_stats, on="racer_id").select(
                 "race_id", "boat_no", "mean_score"
             )
 
         @polars_table(*producer, metadata=details)
         def racer_stats(self, racers: DataFrame[Racer]) -> DataFrame[Stats]:
+            """Return one mean per racer from the scores in ``racers``."""
             return racers.group_by("racer_id").agg(mean_score=pl.col("score").mean())
 
     assert RaceHub.get_schema("entries") is Entry
@@ -93,19 +108,28 @@ def test_race_features_and_metadata_across_order_modes(producer, consumer):
 
 
 def test_inherited_schema_inspection_needs_no_data_or_instance():
+    """Read inherited input and method models without instantiating the hub or loading rows."""
+
     class Parent(DataHub):
+        """Declare a fixed root and a method whose self annotation names the parent."""
+
         rows: Annotated[DataFrame[Entry], Root(metadata=TableMetadata(description="Entries"))]
 
         @fixed_table("rows")
         def load(self):
+            """Fail if schema inspection tries to fetch the fixed root."""
             pytest.fail("must not load fixed tables")
 
         @polars_table()
         def output(self: Parent, rows: DataFrame[Entry]) -> DataFrame[Entry]:
+            """Return rows under the same model as the fixed input."""
             return rows
 
     class Child(Parent):
+        """Expose the parent's models through the subclass."""
+
         def __init__(self):
+            """Fail if inspecting inherited declarations constructs a hub."""
             pytest.fail("must not instantiate the hub")
 
     assert Child.get_schema("rows") is Entry
@@ -115,17 +139,25 @@ def test_inherited_schema_inspection_needs_no_data_or_instance():
 
 
 def test_reject_non_model_parameter_on_pandera_dataframe():
+    """Reject a Pandera frame parameterized with a scalar type at class definition time."""
     with pytest.raises(TypeError, match="DataFrameModel"):
 
         class Invalid(DataHub):
+            """Use a string type where the root annotation requires a model class."""
+
             rows: Annotated[DataFrame[str], Root(metadata=None)]
 
 
 @pytest.mark.parametrize("data", [{"racer_id": [1]}, {"racer_id": [1], "score": ["bad"]}])
 def test_invalid_argument_stops_before_the_method_and_preserves_the_cause(data):
+    """Keep the Pandera error when data has a missing or mistyped score column."""
+
     class Hub(RowsHub):
+        """Require the Racer model only where the method consumes the extra input."""
+
         @polars_table()
         def stats(self, source: DataFrame[Racer]) -> pl.DataFrame:
+            """Fail if an invalid source reaches the method body."""
             pytest.fail("method must not receive invalid data")
 
     assert Hub.get_schema("stats") is None
@@ -136,13 +168,19 @@ def test_invalid_argument_stops_before_the_method_and_preserves_the_cause(data):
 
 
 def test_invalid_return_is_not_registered_or_sent_to_consumers():
+    """Reject an incomplete result on both call paths before it can reach a consumer."""
+
     class Hub(RowsHub):
+        """Require the producer to supply a mean score that the raw rows lack."""
+
         @polars_table()
         def racer_stats(self, rows) -> DataFrame[Stats]:
+            """Return rows unchanged so only the return model catches the missing column."""
             return rows
 
         @polars_table()
         def features(self, racer_stats):
+            """Fail if the invalid ``racer_stats`` result reaches a dependent step."""
             pytest.fail("consumer must not run")
 
     hub = Hub()
@@ -159,6 +197,8 @@ def test_plain_frames_skip_pandera_but_keep_key_checks() -> None:
     """Use plain Polars annotations for unchecked data with explicit key constraints."""
 
     class Hub(RowsHub):
+        """Join on the original IDs and require unique values without a Pandera model."""
+
         @validate_unique("id")
         @polars_table("id", join="left")
         def result(self, rows: pl.DataFrame) -> pl.DataFrame:
@@ -182,6 +222,8 @@ def test_only_annotated_arguments_are_converted_on_direct_and_pipeline_calls() -
     """The same frame can be used as a Polars argument and a coerced Pandera argument."""
 
     class Hub(RowsHub):
+        """Read one frame through two parameters with different conversion rules."""
+
         @polars_table()
         def result(self, rows: pl.DataFrame, lookup: DataFrame[Ids]) -> pl.DataFrame:
             """Return the original and converted identifiers side by side."""
@@ -198,17 +240,22 @@ def test_only_annotated_arguments_are_converted_on_direct_and_pipeline_calls() -
 
 
 def test_prepared_fixed_root_is_validated_and_coerced_on_each_run():
+    """Revalidate each prepared root, even after a failure, while retaining the cached raw data."""
     values = iter(["1", "bad", "3"])
 
     class Hub(DataHub):
+        """Cache a raw frame that satisfies the root model only after preparation."""
+
         rows: Annotated[DataFrame[Ids], Root(metadata=None)]
 
         @fixed_table("rows", cache=True)
         def load(self):
+            """Supply a raw column that must survive repeated uses of the cache."""
             return pl.DataFrame({"raw": ["original"]})
 
         @prepare_input("rows")
         def prepare(self, rows):
+            """Check that ``rows`` still contains raw data and return the next ID to validate."""
             assert rows.columns == ["raw"]
             return rows.select(id=pl.lit(next(values)))
 
@@ -222,25 +269,31 @@ def test_prepared_fixed_root_is_validated_and_coerced_on_each_run():
 
 
 def test_identity_cache_is_per_frame_schema_and_run(monkeypatch):
+    """Use ``monkeypatch`` to verify that validation results are reused only within a run."""
     calls = []
     validate = Ids.validate
 
     def count(frame):
+        """Record the value seen by Pandera and return the validated frame."""
         calls.append(frame.item())
         return validate(frame)
 
     monkeypatch.setattr(Ids, "validate", count)
 
     class Hub(DataHub):
+        """Pass the same frame through two input names and successive uses of one model."""
+
         rows: Annotated[DataFrame[Ids], Root(metadata=None)]
         lookup: Annotated[DataFrame[Ids], Input(metadata=None)]
 
         @polars_table()
         def first(self, rows: DataFrame[Ids]) -> DataFrame[Ids]:
+            """Return the converted rows so the return check can reuse the same result."""
             return rows
 
         @polars_table()
         def second(self, first: DataFrame[Ids], lookup: DataFrame[Ids]):
+            """Stack ``first`` and ``lookup`` to expose both uses of the validated input."""
             return first.vstack(lookup)
 
     data = pl.DataFrame({"id": ["2"]})
@@ -261,10 +314,16 @@ def test_direct_calls_return_the_filtered_frame_without_registering_it() -> None
     """The model can remove columns before returning to a direct caller or a consumer."""
 
     class Hub(RowsHub):
+        """Filter method results while leaving the root's columns available."""
+
         class OnlyIds(pa.DataFrameModel):
+            """Keep just the integer ID in the returned frame."""
+
             id: int
 
             class Config:
+                """Drop undeclared columns during validation."""
+
                 strict = "filter"
 
         @polars_table()
@@ -283,16 +342,24 @@ def test_direct_calls_return_the_filtered_frame_without_registering_it() -> None
 
 
 def test_argument_coercion_is_local_and_does_not_replace_producer_result():
+    """Keep the producer's string ID when a consumer requests the same value as an integer."""
+
     class Hub(RowsHub):
+        """Apply two different models to the same intermediate frame in one run."""
+
         class TextIds(pa.DataFrameModel):
+            """Require the producer to preserve IDs as strings."""
+
             id: str
 
         @polars_table()
         def source(self, rows) -> DataFrame[TextIds]:
+            """Return the original rows with a string ID for later inspection."""
             return rows
 
         @polars_table("id", join="left")
         def result(self, source: DataFrame[Ids]):
+            """Return the numeric ID from ``source`` alongside a string key for the root join."""
             return source.select(id=pl.col("id").cast(pl.String), numeric=pl.col("id"))
 
     hub = Hub()
@@ -304,6 +371,8 @@ def test_join_uses_coerced_output_and_rejects_duplicate_keys_after_conversion() 
     """Coercing two distinct strings to the same integer violates a unique key."""
 
     class Hub(RowsHub):
+        """Require uniqueness on the converted IDs used in the join."""
+
         @validate_unique("id")
         @polars_table("id", join="left")
         def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
@@ -325,6 +394,8 @@ def test_coerced_keys_can_repeat_without_validate_unique() -> None:
     """A one-to-many join preserves rows whose keys collide after schema conversion."""
 
     class Hub(RowsHub):
+        """Join on converted IDs without imposing a uniqueness constraint."""
+
         @polars_table("id", join="left")
         def joined(self, source: pl.DataFrame) -> DataFrame[Ids]:
             """Return source for conversion to integer IDs."""
@@ -340,6 +411,8 @@ def test_validate_unique_before_coercion() -> None:
     """Distinct strings may become identical after the raw output passes validation."""
 
     class Hub(RowsHub):
+        """Check string IDs for duplicates before Pandera attempts to parse them."""
+
         @polars_table()
         @validate_unique("id")
         def codes(self, rows: pl.DataFrame) -> DataFrame[Ids]:
@@ -419,17 +492,24 @@ def test_outer_validate_unique_follows_conversion_and_join_key_checks() -> None:
 
 
 def test_skipped_steps_and_order_only_constraints_do_not_validate_arguments():
+    """A skipped step's input model must not constrain later steps that use the same rows."""
+
     class Hub(RowsHub):
+        """Schedule an unavailable optional step before an independent branch."""
+
         @polars_optional_table(0)
         def optional(self, rows: DataFrame[Entry], missing) -> DataFrame[Stats]:
+            """Fail if rows reach this step despite the missing dependency."""
             pytest.fail("optional step must be skipped")
 
         @polars_table(1)
         def result(self, rows):
+            """Return rows without consuming the earlier optional result."""
             return rows
 
         @polars_table()
         def last(self, result):
+            """Pass ``result`` through a step whose order is inferred."""
             return result
 
     hub = Hub()

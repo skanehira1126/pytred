@@ -123,11 +123,15 @@ class DataHub:
         metadata: TableMetadata | None | _Unset = _UNSET,
         **kwargs,
     ):
-        """Collect this pipeline's input declarations and decorated table methods.
+        """Collect the pipeline's inputs, table methods and Pandera models.
 
-        Raises TypeError for multiple DataHub parents or an invalid fixed table
-        target. Raises ValueError for conflicting declarations, multiple roots,
-        or multiple getters or prepare hooks targeting the same input.
+        Resolve each method's annotations in its declaring class so inherited
+        methods can refer to models defined on a parent hub.
+
+        Raises TypeError for multiple DataHub parents, an invalid fixed table
+        target or an invalid Pandera model. Raises ValueError for conflicting
+        declarations, multiple roots, or multiple getters or prepare hooks
+        targeting the same input.
         """
         super().__init_subclass__(**kwargs)
         (
@@ -173,16 +177,36 @@ class DataHub:
 
     @classmethod
     def get_schema(cls, table_name: str, *, argument: str | None = None) -> Schema | None:
-        """Look up the Pandera model on an input field or a table's return value.
+        """Look up a declared Pandera model without creating a hub or loading data.
 
-        Pass ``argument`` to inspect a parameter of the named table method instead.
-        Returns None for an untyped boundary and raises KeyError for an unknown
-        table. No hub instance, input data or validation is needed.
+        Parameters
+        ----------
+        table_name : str
+            Name of a declared input or decorated table method, including
+            those inherited from a parent hub.
+        argument : str, optional
+            Method parameter to inspect. Omit it to inspect the input field
+            or the method's return annotation.
+
+        Returns
+        -------
+        Schema or None
+            The model class from ``DataFrame[Model]``, or ``None`` if the
+            annotation has no model or the requested parameter is absent.
+
+        Raises
+        ------
+        KeyError
+            The hub declares no input or table method called ``table_name``.
         """
         return cls._schemas[table_name].get(argument if argument is not None else "return")
 
     @classmethod
     def _table_arguments(cls, name: str) -> list[str]:
+        """Return the dependencies of table method ``name`` in parameter order.
+
+        A leading ``self`` or ``cls`` identifies the receiver and is excluded.
+        """
         names = list(method_signature(getattr(cls, name)).parameters)
         if names and names[0] in ("self", "cls"):
             return names[1:]
@@ -222,8 +246,9 @@ class DataHub:
     def _collect_inputs(cls) -> dict[str, InputDefinition]:
         """Resolve local and inherited input fields and check fixed table targets.
 
-        The field annotation defines the input's role and metadata. Every fixed
-        table getter must target a declared Polars DataFrame field.
+        Return each field's type and its Input or Root marker by name. A fixed
+        table getter can supply either a plain ``pl.DataFrame`` or a Pandera
+        ``DataFrame[Model]`` field.
         """
         hints = get_type_hints(cls, include_extras=True)
         definitions: dict[str, InputDefinition] = {}
@@ -472,7 +497,11 @@ class DataHub:
         Each call clears previous results and registers all inputs, including
         fixed tables. Cached getters retain the raw frame across runs. Raw
         validators run on every batch, then prepare hooks read the inputs.
-        Their replacements are applied together before the table methods run.
+        Their replacements are applied together. Pandera then validates
+        inputs with declared models and registers any converted frames.
+        A method's argument model applies only to that call. Its return
+        model determines the frame registered for later methods and joins.
+
         If validation or preparation fails, the run stops and `get()` still
         exposes the registered inputs. If a table method fails, `get()` also
         exposes completed intermediate tables.
@@ -615,6 +644,12 @@ class DataHub:
             yield order, name, cls._table_arguments(name) if order >= 0 else []
 
     def _validate_inputs(self, validator: SchemaValidator) -> None:
+        """Validate prepared inputs with the run's shared ``validator``.
+
+        Update the registered frames together, preserving each node's join
+        settings and metadata. If validation raises SchemaValidationError,
+        the prepared frames remain registered without any conversions.
+        """
         validated = {}
         for name in self.input_tables:
             schema = self.get_schema(name)
@@ -627,11 +662,11 @@ class DataHub:
         self.tables.update(validated)
 
     def create_tables(self):
-        """
-        Creates tables based on the annotated functions and their execution order.
+        """Run table methods in order and register their validated results.
 
-        Raises TableNotFoundError with the method name and all unavailable
-        dependencies when a required method cannot run.
+        A missing or skipped dependency leaves a placeholder for an optional
+        method and raises TableNotFoundError for a required one. Skipped
+        methods perform no argument or return validation.
         """
         for _, name, arg_table_names in self.collect_table_and_arguments(self.table_order):
             # data processing function

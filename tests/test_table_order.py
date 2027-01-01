@@ -20,9 +20,14 @@ from .fixtures.data_hub import RowsHub
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="Native deferred annotations")
 def test_self_annotation_before_class_name_is_bound():
+    """Resolve dependencies while the new hub's name is still a deferred annotation."""
+
     class Hub(RowsHub):
+        """Refer to the enclosing class in a method that needs automatic ordering."""
+
         @polars_table()
         def result(self: Hub, rows: pl.DataFrame) -> pl.DataFrame:
+            """Return rows, the only table dependency in this signature."""
             return rows
 
     hub = Hub()

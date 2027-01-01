@@ -56,7 +56,13 @@ def _set_table_metadata_to_function(
     is_optional: bool,
     metadata: TableMetadata | None = None,
 ) -> None:
-    """Record the order, join, keys, optional flag and metadata on the table wrapper."""
+    """Attach the table declaration to ``wrapper`` for DataHub to inspect.
+
+    An ``order`` of ``None`` requests automatic ordering. The ``join`` strategy
+    and ``keys`` describe how to join the result to the root. ``is_optional``
+    allows the step to be skipped when a dependency is unavailable, and
+    ``metadata`` describes the output table.
+    """
     vars(wrapper)["__pytred_meta__"] = {
         "meta_type": "table",
         "table_process_order": order,
@@ -89,7 +95,17 @@ def _set_validate_metadata_to_function(wrapper):
 def _call_with_schemas(
     method: Callable[P, Frame], schemas: dict[str, Schema], /, *args: P.args, **kwargs: P.kwargs
 ) -> Frame:
-    """Apply ``schemas`` to the supplied arguments and result of ``method``."""
+    """Call ``method`` with the conversions declared in ``schemas``.
+
+    Bind ``args`` and ``kwargs`` by parameter name so the same models apply
+    to positional, keyword and default values. Argument conversions affect
+    only this call. Return the method's result after applying the model
+    under ``"return"``, if present.
+
+    Raise SchemaValidationError if a model rejects a frame. For a declared
+    return model, raise InvalidReturnValueError if the method returns
+    anything other than a Polars DataFrame.
+    """
     validator = table_validator()
     location = method.__qualname__.split("<locals>.")[-1]
     bound = method_signature(method).bind(*args, **kwargs)
@@ -108,9 +124,26 @@ def _call_with_schemas(
 
 
 def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
-    """Check that method ``name`` returned a DataFrame ``df`` with all columns in ``keys``.
+    """Check the return type and required columns of a table result.
 
-    Raise InvalidReturnValueError for other return types and ValueError for missing keys.
+    Return ``None`` on success, leaving the frame unchanged.
+
+    Parameters
+    ----------
+    df : pl.DataFrame
+        Value returned by the decorated function.
+    keys : Sequence[str]
+        Required column names. Pass an empty sequence to check only the
+        return type. Repeated key values are allowed.
+    name : str
+        Function name to report for an invalid return type.
+
+    Raises
+    ------
+    InvalidReturnValueError
+        The function returned something other than a Polars DataFrame.
+    ValueError
+        At least one required column is absent.
     """
     if not isinstance(df, pl.DataFrame):
         raise InvalidReturnValueError(f"{name} must return a Polars DataFrame, got {type(df)}.")
@@ -145,7 +178,7 @@ def validate_unique(
     Raises
     ------
     TypeError
-        Provide one or more column names as strings.
+        A column name is not a string.
     InvalidReturnValueError
         The method returned something other than a Polars DataFrame.
     ValueError
@@ -162,7 +195,7 @@ def validate_unique(
 
         @wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
-            """Return the checked result of calling the method with ``args`` and ``kwargs``."""
+            """Forward ``args`` and ``kwargs`` and return the frame if its keys are unique."""
             frame = func(*args, **kwargs)
             validate_table_keys(frame, keys, func.__name__)
             if frame.n_unique(subset=keys) != frame.height:
@@ -239,9 +272,16 @@ def polars_table(
 
     Raises
     ------
+    TypeError
+        The keyword `order` was supplied together with positional keys.
     ValueError
         The order is not a non-negative integer, the join strategy is unknown,
-        or the keys are incompatible with the join strategy.
+        the keys are incompatible with the join strategy, or the returned
+        frame lacks a join column after any Pandera conversion.
+    InvalidReturnValueError
+        The decorated method did not return a Polars DataFrame.
+    SchemaValidationError
+        Pandera rejected a method argument or the return value.
     """
     if order is not None:
         if keys:
@@ -259,7 +299,7 @@ def polars_table(
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
-            """Apply any declared schemas and check the resulting join columns."""
+            """Return the result for ``args`` and ``kwargs`` after conversion and key checks."""
             schemas = method_schemas(_wrapper)
             if schemas:
                 df = _call_with_schemas(func, schemas, *args, **kwargs)
