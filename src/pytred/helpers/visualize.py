@@ -12,9 +12,7 @@ from textwrap import dedent
 from typing import TYPE_CHECKING
 from typing import Literal
 
-from pytred._types import Root
 from pytred.data_node import EmptyDataNode
-from pytred.helpers.decorator import get_metadata
 
 
 if TYPE_CHECKING:
@@ -41,28 +39,28 @@ def _method_details(method) -> dict:
 
 
 def _process_node_data(datahub: DataHub, name: str, order: int, node_id: str) -> dict:
-    method = getattr(datahub, name)
+    info = datahub._table_info[name]
     return {
         "id": node_id,
         "label": name,
         "kind": "process",
         "order": order,
-        "join": get_metadata(method, "join") or "",
-        "keys": list(get_metadata(method, "keys") or ()),
-        "optional": bool(get_metadata(method, "is_optional")),
-        **_method_details(method),
+        "join": info.join or "",
+        "keys": list(info.keys or ()),
+        "optional": info.is_optional,
+        **_method_details(getattr(datahub, name)),
     }
 
 
 def _raw_input_node(datahub: DataHub, name: str, index: int) -> dict:
-    definition = datahub.input_tables.get(name)
+    definition = datahub._table_info.get(name)
     supplied = datahub.table_order.get(name) == -1
     table = datahub.tables[name] if supplied else None
-    marker = definition["marker"] if definition else None
-    metadata = marker.metadata if marker else None
-    kind = "input" if supplied or definition else "missing"
-    if isinstance(marker, Root):
-        kind = "root"
+    metadata = None
+    kind = "input" if supplied else "missing"
+    if definition and definition.kind != "process":
+        kind = definition.kind
+        metadata = definition.metadata
     return {
         "id": "root" if kind == "root" else f"input-{index}",
         "label": name,

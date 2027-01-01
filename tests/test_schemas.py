@@ -114,6 +114,59 @@ def test_inherited_schema_inspection_needs_no_data_or_instance():
     assert get_datahub_metadata(Child)["tables"][0]["metadata"]["description"] == "Entries"
 
 
+def test_each_hub_keeps_its_resolved_order_and_consumer_schemas_across_runs():
+    loads = []
+    details = TableMetadata(description="Joined features")
+
+    class Parent(DataHub):
+        rows: Annotated[pl.DataFrame, Root(metadata=None)]
+
+        class Labels(pa.DataFrameModel):
+            id: str
+
+        @fixed_table("rows")
+        def load(self):
+            loads.append(1)
+            return pl.DataFrame({"id": ["01"]})
+
+        @polars_table(0)
+        def clean(self, rows):
+            return rows
+
+        @polars_table(1, "id", join="left", is_optional=True, metadata=details)
+        def features(self, clean: DataFrame[Labels], numbers):
+            return clean.with_columns(number=numbers["id"])
+
+    class Child(Parent):
+        @polars_table()
+        def numbers(self, clean: DataFrame[Ids]) -> DataFrame[Ids]:
+            return clean
+
+    class Sibling(Parent):
+        pass
+
+    feature = Child._table_info["features"]
+    assert (feature.declared_order, feature.order) == (1, 2)
+    assert feature.depends == ("clean", "numbers")
+    assert feature.argument_schemas == {"clean": Parent.Labels}
+    assert Child.get_schema("numbers", argument="clean") is Ids
+    assert Child._table_info["rows"].fixed_getter == "load"
+    assert Child.table_join_info["features"] == "left"
+    assert Child.table_join_keys["features"] == ("id",)
+    assert not loads
+
+    hub = Child()
+    for _ in range(2):
+        assert hub.execute().rows() == [("01", 1)]
+        assert hub.get("features").metadata is details
+        assert hub.get("clean").table.item() == "01"
+    assert loads == [1, 1]
+    for cls in (Parent, Sibling):
+        assert cls.registered_tables_order == {"clean": 0, "features": 1}
+        assert cls._table_info["features"].order == 1
+        assert cls().execute().rows() == [("01",)]
+
+
 def test_reject_non_model_parameter_on_pandera_dataframe():
     with pytest.raises(TypeError, match="DataFrameModel"):
 
