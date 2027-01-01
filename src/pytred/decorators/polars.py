@@ -125,9 +125,10 @@ def validate_unique(
 ) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
     """Require unique key combinations in the returned DataFrame.
 
-    Place ``@validate_unique("id")`` or ``@validate_unique("id", "day")`` above
-    the table decorator so the check runs once after any return schema
-    conversion. This also works for intermediate tables and direct calls.
+    Place ``@validate_unique("id")`` above the table decorator to check the
+    result after any Pandera return conversion, or below it to check the
+    method's original output. Each decorator checks its keys once, including
+    on direct calls. Use ``@validate_unique("id", "day")`` for a composite key.
 
     Parameters
     ----------
@@ -221,7 +222,7 @@ def polars_table(
         Join column names returned by the method. Omit keys for `join=None`
         and `join="cross"`. Other joins require at least one key. Repeated
         keys are allowed. Place `@validate_unique("id")` above this decorator
-        to reject duplicates.
+        to check the converted result or below it to check the original output.
     join : PolarsJoinMethod or None, optional
         Join strategy for adding the result to the root. `None` keeps it as an
         intermediate table. Use `"full"` for a full outer join.
@@ -240,8 +241,7 @@ def polars_table(
     ------
     ValueError
         The order is not a non-negative integer, the join strategy is unknown,
-        the keys are incompatible with the join strategy, or `@validate_unique`
-        appears below the table decorator.
+        or the keys are incompatible with the join strategy.
     """
     if order is not None:
         if keys:
@@ -255,10 +255,6 @@ def polars_table(
 
     def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
         """Wrap ``func`` as a table method that checks its return type and join columns."""
-        if hasattr(func, "__pytred_unique_keys__"):
-            raise ValueError(
-                f"Place @validate_unique above the table decorator on {func.__name__}."
-            )
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
         @wraps(func)

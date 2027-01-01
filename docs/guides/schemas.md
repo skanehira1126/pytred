@@ -109,13 +109,17 @@ raises `SchemaValidationError` at that return value. `features` never runs.
 The error names the boundary and model. Its `__cause__` holds the original
 error. The joined output is outside the scope of these checks.
 
-When a method declares a return schema, Pandera validates and converts the result
-first. Pytred then checks the join columns. Place
-[`@validate_unique`](pipelines.md#check-output-uniqueness) above `@polars_table`
-to check the converted output once. For example, `"1"` and `"01"` both become
-`1` when converted to integers, so `@validate_unique("id")` rejects that result.
-With `pl.DataFrame` or no return annotation, the same key checks apply to the
-original output.
+The table decorator applies the return schema before checking join columns.
+The position of [`@validate_unique`](pipelines.md#check-output-uniqueness)
+determines which values it checks. Suppose a method returns IDs `"1"` and
+`"01"` and its return schema converts both to the integer `1`.
+
+- Above `@polars_table`, `@validate_unique("id")` sees two identical integers
+  and raises `DuplicatedError`.
+- Below `@polars_table`, it sees two distinct strings. The check passes and
+  the converted table contains both rows with ID `1`.
+
+With `pl.DataFrame` or no return annotation, both positions see the original values.
 
 The fixed-table cache retains the raw frame.
 Within one run, pytred reuses the validated result for the same frame

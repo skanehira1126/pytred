@@ -389,8 +389,29 @@ def test_coerced_keys_can_repeat_without_validate_unique() -> None:
     assert result.rows() == [(1,), (1,)]
 
 
-def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Count one scan per constraint on the converted output."""
+def test_validate_unique_before_coercion() -> None:
+    """Distinct strings may become identical after the raw output passes validation."""
+
+    class Hub(RowsHub):
+        @polars_table()
+        @validate_unique("id")
+        def codes(self, rows: pl.DataFrame) -> DataFrame[Ids]:
+            """Return string IDs for checking before integer conversion."""
+            return rows
+
+    hub = Hub()
+    rows = pl.DataFrame({"id": ["1", "01"]})
+    assert hub.codes(rows).rows() == [(1,), (1,)]
+    hub.execute(rows=rows)
+    assert hub.get("codes").table.rows() == [(1,), (1,)]
+
+    for call in (hub.execute, hub.codes):
+        with pytest.raises(DuplicatedError, match="codes"):
+            call(rows=pl.DataFrame({"id": ["bad", "bad"]}))
+
+
+def test_validate_unique_once_per_decorator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check each constraint once on its side of the return conversion."""
     checks = []
     n_unique = pl.DataFrame.n_unique
 
@@ -405,29 +426,30 @@ def test_validate_unique_after_coercion_without_a_join(monkeypatch: pytest.Monke
         """Convert the ID while keeping a second unique column."""
 
         @classmethod
-        @validate_unique("code")
         @validate_unique("id")
         @polars_table()
+        @validate_unique("code")
         def codes(cls, rows: pl.DataFrame) -> DataFrame[Ids]:
             """Return rows for conversion to integer IDs."""
             return rows
 
     hub = Hub()
     rows = pl.DataFrame({"id": ["1", "2"], "code": ["A", "B"]})
+    expected = [(pl.String, ("code",)), (pl.Int64, ("id",))]
     assert hub.codes(rows).rows() == [(1, "A"), (2, "B")]
-    assert checks == [(pl.Int64, ("id",)), (pl.Int64, ("code",))]
+    assert checks == expected
 
     checks.clear()
     hub.execute(rows=rows)
-    assert checks == [(pl.Int64, ("id",)), (pl.Int64, ("code",))]
+    assert checks == expected
 
     checks.clear()
     with pytest.raises(DuplicatedError, match="codes"):
         hub.execute(rows=pl.DataFrame({"id": ["1", "01"], "code": ["A", "B"]}))
-    assert checks == [(pl.Int64, ("id",))]
+    assert checks == expected
 
 
-def test_output_checks_follow_conversion() -> None:
+def test_outer_validate_unique_follows_conversion_and_join_key_checks() -> None:
     """Both call paths convert IDs, check join columns, then check uniqueness."""
 
     class Hub(RowsHub):
