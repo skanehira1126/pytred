@@ -42,12 +42,12 @@ can catch incorrect arguments on direct calls.
 ## Output uniqueness
 
 In pytred 1.3.0+, repeated join keys are allowed. Import `validate_unique`
-from `pytred.decorators` and add `@validate_unique("id", "day")` above
-the table decorator to reject duplicate output combinations with `DuplicatedError`.
+from `pytred.decorators` and add `@validate_unique("id", "day")` to reject
+duplicate output combinations with `DuplicatedError`.
 Choose columns independently of the join, including on intermediate tables.
-Each check runs once on the output after any Pandera return conversion,
-including on direct calls. Reversing the decorators raises `ValueError`
-when the method is defined.
+Place it above the table decorator to check the result after any Pandera
+return conversion, or below it to check the original output before conversion.
+Each check runs once, including on direct calls.
 
 For 1.2.0, `is_validate_unique` checks join keys and defaults to `True` on
 `polars_table` and `False` on `table`. When upgrading, remove this argument and

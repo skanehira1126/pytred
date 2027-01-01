@@ -213,13 +213,16 @@ orders = pl.DataFrame({"id": [1, 1, 1], "day": [1, 1, 2], "amount": [2, 3, 7]})
 assert daily_totals(orders).sort("day").rows() == [(1, 1, 5), (1, 2, 7)]
 ```
 
-Place `@validate_unique` **above** the table decorator so it checks the output
-after any Pandera conversion. Reversing the decorators raises `ValueError`
-when Python defines the method. The same rule applies to intermediate tables,
-optional tables and the generic `@table` decorator.
+Each `@validate_unique` checks its keys once. Its position determines which
+output it sees, both during `execute()` and on direct calls.
+
+| Position relative to the table decorator | Output checked |
+| --- | --- |
+| Above | The result after [Pandera conversion](schemas.md#when-validation-runs) and join column checks |
+| Below | The method's original return value before conversion and join column checks |
 
 To require two columns to be unique individually, stack one `@validate_unique`
-per column above the table decorator. A missing column raises `ValueError` and
+per column. A missing column raises `ValueError` and
 a repeated combination raises `DuplicatedError`. Inputs and the final joined
 result are outside the scope of this check.
 

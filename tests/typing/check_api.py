@@ -30,8 +30,8 @@ class TypedHub(DataHub):
     def average(self, rows: DataFrame[Scores]) -> DataFrame[Stats]:
         return cast(DataFrame[Stats], rows.select(average=pl.col("score").mean()))
 
-    @validate_unique("average")
     @polars_table()
+    @validate_unique("average")
     def report(self, average: DataFrame[Stats]) -> DataFrame[Stats]:
         return average
 
