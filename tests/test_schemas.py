@@ -19,6 +19,7 @@ from pytred.decorators import validate_unique
 from pytred.decorators.polars import polars_optional_table
 from pytred.decorators.polars import prepare_input
 from pytred.exceptions import DuplicatedError
+from pytred.exceptions import InvalidReturnValueError
 from pytred.exceptions import SchemaValidationError
 from pytred.helpers.metadata import get_datahub_metadata
 from pytred.metadata import ColumnMetadata
@@ -239,6 +240,57 @@ def test_only_annotated_arguments_are_converted_on_direct_and_pipeline_calls() -
         hub.result(rows, pl.DataFrame({"id": ["bad"]}))
 
 
+def test_standalone_table_checks_omitted_arguments() -> None:
+    """A direct call must convert a default frame just as it converts an explicit one."""
+    default = pl.DataFrame({"id": ["01"]})
+
+    @polars_table()
+    def codes(rows: DataFrame[Ids] = default) -> pl.DataFrame:
+        """Return rows so the argument conversion is visible without a return model."""
+        return rows
+
+    assert codes().item() == 1
+
+
+def test_same_model_on_multiple_arguments_reports_only_the_failed_argument() -> None:
+    """Identify a bad lookup even though both arguments and the result declare Ids."""
+
+    @polars_table()
+    def combine(rows: DataFrame[Ids], lookup: DataFrame[Ids]) -> DataFrame[Ids]:
+        """Append the converted lookup IDs to rows."""
+        return rows.vstack(lookup)
+
+    with pytest.raises(SchemaValidationError, match="combine argument 'lookup'.*Ids") as error:
+        combine(pl.DataFrame({"id": ["1"]}), lookup=pl.DataFrame({"id": ["bad"]}))
+    assert "argument 'rows'" not in str(error.value)
+
+
+def test_typed_table_requires_a_frame_before_return_validation() -> None:
+    """Keep the table return error when the advertised Pandera model receives no frame."""
+
+    @polars_table()
+    def missing() -> DataFrame[Ids]:
+        """Violate the table contract by returning None."""
+        return None
+
+    with pytest.raises(InvalidReturnValueError, match="missing"):
+        missing()
+
+
+def test_manual_pandera_failure_is_distinct_from_the_return_check() -> None:
+    """A check in the method body must not be reported as a failed return model."""
+
+    @polars_table()
+    def checked(rows: DataFrame[Ids]) -> DataFrame[Ids]:
+        """Check the supplied rows against an additional model before returning them."""
+        Racer.validate(rows)
+        return rows
+
+    with pytest.raises(SchemaValidationError, match="inside .*checked") as error:
+        checked(pl.DataFrame({"id": [1]}))
+    assert isinstance(error.value.__cause__, SchemaError)
+
+
 def test_prepared_fixed_root_is_validated_and_coerced_on_each_run():
     """Revalidate each prepared root, even after a failure, while retaining the cached raw data."""
     values = iter(["1", "bad", "3"])
@@ -268,17 +320,8 @@ def test_prepared_fixed_root_is_validated_and_coerced_on_each_run():
     assert hub.load().columns == ["raw"]
 
 
-def test_identity_cache_is_per_frame_schema_and_run(monkeypatch):
-    """Use ``monkeypatch`` to verify that validation results are reused only within a run."""
-    calls = []
-    validate = Ids.validate
-
-    def count(frame):
-        """Record the value seen by Pandera and return the validated frame."""
-        calls.append(frame.item())
-        return validate(frame)
-
-    monkeypatch.setattr(Ids, "validate", count)
+def test_shared_inputs_keep_their_metadata_and_original_values() -> None:
+    """Convert both uses of a shared frame while preserving the caller's raw node."""
 
     class Hub(DataHub):
         """Pass the same frame through two input names and successive uses of one model."""
@@ -288,26 +331,42 @@ def test_identity_cache_is_per_frame_schema_and_run(monkeypatch):
 
         @polars_table()
         def first(self, rows: DataFrame[Ids]) -> DataFrame[Ids]:
-            """Return the converted rows so the return check can reuse the same result."""
+            """Return rows under the same model as the argument and root."""
             return rows
 
         @polars_table()
-        def second(self, first: DataFrame[Ids], lookup: DataFrame[Ids]):
+        def second(self, first: DataFrame[Ids], lookup: DataFrame[Ids]) -> pl.DataFrame:
             """Stack ``first`` and ``lookup`` to expose both uses of the validated input."""
             return first.vstack(lookup)
 
     data = pl.DataFrame({"id": ["2"]})
     node = DataNode(data, None, None, "lookup", metadata=TableMetadata(description="Raw"))
     hub = Hub()
-    for _ in range(2):
-        hub.execute(node, rows=data)
-        assert hub.get("second").table.rows() == [(2,), (2,)]
-        assert hub.get("lookup").metadata is node.metadata
-    assert calls == ["2", "2"]
+    hub.execute(node, rows=data)
+    assert hub.get("second").table.rows() == [(2,), (2,)]
+    assert hub.get("lookup").metadata is node.metadata
     assert node.table.item() == "2"
     assert hub.first(data).item() == 2
-    assert hub.first(data).item() == 2
-    assert calls == ["2"] * 4
+
+
+def test_return_model_checks_the_same_frame_again_after_the_method() -> None:
+    """Reject an invalid result even when the method returns its argument by identity."""
+
+    class Hub(RowsHub):
+        """Use the same column requirements on both sides of a method."""
+
+        @polars_table()
+        def result(self, rows: DataFrame[Racer]) -> DataFrame[Racer]:
+            """Remove the required score from rows in place to keep the frame's identity."""
+            rows.drop_in_place("score")
+            return rows
+
+    hub = Hub()
+    for call in (hub.result, hub.execute):
+        with pytest.raises(SchemaValidationError, match="result return value.*Racer.*score"):
+            call(rows=pl.DataFrame({"racer_id": [1], "score": [2.0]}))
+    with pytest.raises(KeyError):
+        hub.get("result")
 
 
 def test_direct_calls_return_the_filtered_frame_without_registering_it() -> None:

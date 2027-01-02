@@ -20,11 +20,9 @@ from typing import overload
 import polars as pl
 
 from pytred._schema import Schema
-from pytred._schema import SchemaValidator
 from pytred._schema import frame_schema
-from pytred._schema import method_schemas
+from pytred._schema import method_annotations
 from pytred._schema import method_signature
-from pytred._schema import validation_run
 from pytred._types import Input
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
@@ -33,6 +31,7 @@ from pytred._types import validate_polars_join
 from pytred.data_node import DataNode
 from pytred.data_node import EmptyDataNode
 from pytred.exceptions import InvalidReturnValueError
+from pytred.exceptions import SchemaValidationError
 from pytred.exceptions import TableNotFoundError
 from pytred.helpers import visualize
 from pytred.helpers.decorator import get_metadata
@@ -105,7 +104,7 @@ class DataHub:
     validate_functions: ValidateFunctions
 
     metadata: ClassVar[TableMetadata | None] = None
-    _schemas: ClassVar[dict[str, dict[str, Schema]]] = {}
+    _table_annotations: ClassVar[dict[str, dict[str, object]]] = {}
     input_tables: ClassVar[dict[str, InputDefinition]] = {}
     _fixed_tables: ClassVar[dict[str, str]] = {}
     _fixed_table_cache: dict[str, pl.DataFrame]
@@ -158,13 +157,13 @@ class DataHub:
 
         cls.table_join_info = table_join_info
         cls.table_join_keys = table_join_keys
-        cls._schemas = {}
+        cls._table_annotations = {}
         for name, definition in cls.input_tables.items():
-            schema = frame_schema(definition["dtype"])
-            cls._schemas[name] = {"return": schema} if schema is not None else {}
+            dtype = definition["dtype"]
+            cls._table_annotations[name] = {"return": dtype} if frame_schema(dtype) else {}
         for name in declared_orders:
             owner = next(base for base in cls.__mro__ if name in vars(base))
-            cls._schemas[name] = method_schemas(getattr(cls, name), owner)
+            cls._table_annotations[name] = method_annotations(getattr(cls, name), owner)
 
         # Inherit explicit numbers, never the positions assigned by automatic ordering.
         orders = parent._order_constraints.copy()
@@ -199,7 +198,8 @@ class DataHub:
         KeyError
             The hub declares no input or table method called ``table_name``.
         """
-        return cls._schemas[table_name].get(argument if argument is not None else "return")
+        key = argument if argument is not None else "return"
+        return frame_schema(cls._table_annotations[table_name].get(key))
 
     @classmethod
     def _table_arguments(cls, name: str) -> list[str]:
@@ -543,10 +543,9 @@ class DataHub:
         self.validate_raw_tables()
         self.prepare_tables()
 
-        with validation_run() as validator:
-            self._validate_inputs(validator)
-            if max(self.table_order.values()) >= 0:
-                self.create_tables()
+        self._validate_inputs()
+        if max(self.table_order.values()) >= 0:
+            self.create_tables()
 
         # join table
         df = self.steps()
@@ -643,8 +642,8 @@ class DataHub:
 
             yield order, name, cls._table_arguments(name) if order >= 0 else []
 
-    def _validate_inputs(self, validator: SchemaValidator) -> None:
-        """Validate prepared inputs with the run's shared ``validator``.
+    def _validate_inputs(self) -> None:
+        """Validate prepared inputs against their declared Pandera models.
 
         Update the registered frames together, preserving each node's join
         settings and metadata. If validation raises SchemaValidationError,
@@ -655,9 +654,13 @@ class DataHub:
             schema = self.get_schema(name)
             if schema is not None:
                 node = self.get(name, allow_skipped=False)
-                table = validator.validate(
-                    node.table, schema, f"{type(self).__name__} input {name!r}"
-                )
+                try:
+                    table = schema.validate(node.table)
+                except Exception as error:
+                    raise SchemaValidationError(
+                        f"{type(self).__name__} input {name!r} failed "
+                        f"{schema.__name__} validation: {error}"
+                    ) from error
                 validated[name] = replace(node, table=table)
         self.tables.update(validated)
 

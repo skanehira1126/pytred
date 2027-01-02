@@ -11,8 +11,9 @@ class TableNotFoundError(Exception):
 
 
 class SchemaValidationError(ValueError):
-    """Pandera rejected a prepared input, method argument or return value.
+    """Pandera rejected a prepared input or a check in a typed table method.
 
-    The message identifies the failing input, argument or result and its
-    model. The original validation exception is available as ``__cause__``.
+    Automatic checks identify the failing input, argument or return value
+    and its model. A manual check inside a typed method names the method.
+    The original validation exception is available as ``__cause__``.
     """

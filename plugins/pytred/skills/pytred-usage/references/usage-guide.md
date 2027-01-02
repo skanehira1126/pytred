@@ -195,10 +195,11 @@ Each `DataFrame[Model]` annotation triggers validation automatically. Use
 `pl.DataFrame` to skip Pandera for a particular value. Method arguments and
 returns can also be unannotated. Direct calls validate the method's arguments
 and return value. During `execute()`, input models apply after preparation.
-Converted inputs and method results
-are stored for this run. A consumer's argument model applies only to the frame
-passed to that method. Validation reuses the result for the same frame and
-model within one run. Treat frames as read-only.
+Converted inputs and method results are stored for this run. A consumer's
+argument model applies only to that call. The table decorator uses Pandera's
+`check_types` internally. It checks each annotated argument and return value
+independently, even when a producer and consumer declare the same model.
+Treat shared frames as read-only.
 
 Check `SchemaValidationError.__cause__` for the underlying error. A failed
 return check stops execution before registration. Skipped steps and the

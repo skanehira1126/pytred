@@ -7,19 +7,21 @@ from functools import wraps
 from logging import getLogger
 from typing import ParamSpec
 from typing import TypeVar
-from typing import cast
 from typing import overload
 
+from pandera.errors import SchemaError
+from pandera.errors import SchemaErrors
+import pandera.polars as pa
 import polars as pl
 
-from pytred._schema import Schema
-from pytred._schema import method_schemas
+from pytred._schema import frame_schema
+from pytred._schema import method_annotations
 from pytred._schema import method_signature
-from pytred._schema import table_validator
 from pytred._types import PolarsJoinMethod
 from pytred._types import validate_polars_join
 from pytred.exceptions import DuplicatedError
 from pytred.exceptions import InvalidReturnValueError
+from pytred.exceptions import SchemaValidationError
 from pytred.metadata import TableMetadata
 
 
@@ -90,37 +92,6 @@ def _set_validate_metadata_to_function(wrapper):
     }
 
     return wrapper
-
-
-def _call_with_schemas(
-    method: Callable[P, Frame], schemas: dict[str, Schema], /, *args: P.args, **kwargs: P.kwargs
-) -> Frame:
-    """Call ``method`` with the conversions declared in ``schemas``.
-
-    Bind ``args`` and ``kwargs`` by parameter name so the same models apply
-    to positional, keyword and default values. Argument conversions affect
-    only this call. Return the method's result after applying the model
-    under ``"return"``, if present.
-
-    Raise SchemaValidationError if a model rejects a frame. For a declared
-    return model, raise InvalidReturnValueError if the method returns
-    anything other than a Polars DataFrame.
-    """
-    validator = table_validator()
-    location = method.__qualname__.split("<locals>.")[-1]
-    bound = method_signature(method).bind(*args, **kwargs)
-    bound.apply_defaults()
-    for name, frame in bound.arguments.items():
-        if schema := schemas.get(name):
-            bound.arguments[name] = validator.validate(
-                frame, schema, f"{location} argument {name!r}"
-            )
-
-    result = method(*bound.args, **bound.kwargs)
-    if schema := schemas.get("return"):
-        validate_table_keys(result, (), method.__name__)
-        return cast(Frame, validator.validate(result, schema, f"{location} return value"))
-    return result
 
 
 def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
@@ -241,9 +212,9 @@ def polars_table(
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
-    Pandera Polars ``DataFrame[Model]`` annotations validate arguments and
-    return values on both direct calls and pipeline runs. Use ``pl.DataFrame``
-    or omit the annotation to skip Pandera for a particular value.
+    Pandera's ``check_types`` validates each ``DataFrame[Model]`` argument and
+    return value independently on direct calls and pipeline runs. Use
+    ``pl.DataFrame`` or omit the annotation to skip a particular check.
 
     Parameters
     ----------
@@ -297,14 +268,15 @@ def polars_table(
         """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
+        checked: Callable[P, Frame] | None = None
+
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the result for ``args`` and ``kwargs`` after conversion and key checks."""
-            schemas = method_schemas(_wrapper)
-            if schemas:
-                df = _call_with_schemas(func, schemas, *args, **kwargs)
-            else:
-                df = func(*args, **kwargs)
+            nonlocal checked
+            if checked is None:
+                checked = _checked_table(func, method_annotations(_wrapper))
+            df = checked(*args, **kwargs)
             validate_table_keys(df, keys, func.__name__)
             return df
 
@@ -323,6 +295,72 @@ def polars_table(
 
 
 polars_optional_table = partial(polars_table, is_optional=True)
+
+
+def _checked_table(func: Callable[P, Frame], annotations: dict[str, object]) -> Callable[P, Frame]:
+    """Return ``func`` with Pandera checks for its resolved frame ``annotations``."""
+    if not annotations:
+        return func
+
+    @wraps(func)
+    def produce(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Call ``func`` with checked ``args`` and ``kwargs`` and require a Polars result."""
+        try:
+            frame = func(*args, **kwargs)
+        except (SchemaError, SchemaErrors) as error:
+            raise SchemaValidationError(
+                f"Pandera validation failed inside {func.__qualname__}: {error}"
+            ) from error
+        validate_table_keys(frame, (), func.__name__)
+        return frame
+
+    checked: Callable[P, Frame] = produce
+    for name, hint in reversed(annotations.items()):
+        checked = _check_annotation(checked, name, hint)
+
+    signature = method_signature(func)
+    if all(p.default is p.empty for p in signature.parameters.values() if p.name in annotations):
+        return checked
+
+    @wraps(func)
+    def with_defaults(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Supply values omitted from ``args`` and ``kwargs`` and return the checked result."""
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return checked(*bound.args, **bound.kwargs)
+
+    return with_defaults
+
+
+def _check_annotation(
+    method: Callable[P, Frame], name: str, annotation: object
+) -> Callable[P, Frame]:
+    """Return a Pandera wrapper for the resolved ``annotation`` on ``method``.
+
+    Give check_types one parameter or the return value at a time because
+    Pandera's SchemaError does not name the argument that failed.
+    """
+    model = frame_schema(annotation)
+    assert model is not None
+    location = "return value" if name == "return" else f"argument {name!r}"
+    table = method.__qualname__.split("<locals>.")[-1]
+
+    # Give Pandera a resolved annotation without changing the method's signature.
+    target = partial(method)
+    target.__annotations__ = {name: annotation}
+    checked = pa.check_types(target)
+
+    @wraps(method)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Return the checked frame for ``args`` and ``kwargs`` or identify the failed check."""
+        try:
+            return checked(*args, **kwargs)
+        except (SchemaError, SchemaErrors) as error:
+            raise SchemaValidationError(
+                f"{table} {location} failed {model.__name__} validation: {error}"
+            ) from error
+
+    return wrapper
 
 
 def prepare_input(

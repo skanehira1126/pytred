@@ -106,8 +106,10 @@ except SchemaValidationError as error:
 
 For example, returning a table without `mean_score` from `racer_stats`
 raises `SchemaValidationError` at that return value. `features` never runs.
-The error names the boundary and model. Its `__cause__` holds the original
-error. The joined output is outside the scope of these checks.
+The error names the boundary and model. If a typed method also runs a manual
+Pandera check that fails, the error identifies the method body. In both cases,
+`__cause__` holds the original exception. The joined output is outside the
+scope of these checks.
 
 The table decorator applies the return schema before checking join columns.
 The position of [`@validate_unique`](pipelines.md#check-output-uniqueness)
@@ -121,11 +123,15 @@ determines which values it checks. Suppose a method returns IDs `"1"` and
 
 With `pl.DataFrame` or no return annotation, both positions see the original values.
 
-The fixed-table cache retains the raw frame.
-Within one run, pytred reuses the validated result for the same frame
-object and model. Treat frames as read-only. A replacement frame, a different
-model or the next run triggers a fresh check. Each direct call outside a run
-has its own cache. Skipped steps perform no validation.
+Each annotation triggers an independent check. For example, Pandera checks
+`RacerStats` when `racer_stats` returns and again when `features` receives
+that frame. The table decorator uses Pandera's `check_types` for arguments
+and return values, so you can omit a separate `@pa.check_types` decorator.
+Use `pl.DataFrame` at any point where you want to skip a check.
+
+Treat shared frames as read-only. The fixed-table cache retains the raw
+frame across runs. Prepared inputs are checked on every run, and skipped
+methods perform no validation.
 
 [Table and column metadata](../api_reference/metadata.md) remain available
 for descriptions, roles, units and other context. You can define them
