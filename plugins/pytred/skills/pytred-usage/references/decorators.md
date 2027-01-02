@@ -12,7 +12,6 @@ tables run first, then local tables in numeric order, breaking ties by name.
 | `order` | Nonnegative integer. Optional in pytred 1.3.0+. |
 | `*keys` | Positional column names, including multiple names for a composite key. Required for keyed joins; omit for `join=None` or `"cross"`. |
 | `join=None` | Keep the result as an intermediate dependency. To join it to the root, choose `inner`, `left`, `right`, `full`, `semi`, `anti`, or `cross`. Availability also depends on the installed Polars version. |
-| `is_validate_unique=True` | Reject duplicate combinations of keys in the returned table. Set to `False` only when repeated keys and their effect on joined rows are intended. Key presence is still checked. |
 | `is_optional=False` | Missing or skipped dependencies raise `TableNotFoundError`. With `True`, skip the method and register an `EmptyDataNode`. An empty DataFrame is an available dependency; exceptions raised inside the method are not suppressed. |
 | `metadata=None` | Optional `TableMetadata` describing the generated table; see [metadata definitions](usage-guide.md#define-table-metadata). |
 
@@ -25,21 +24,34 @@ Inspect `Hub.registered_tables_order` without running the hub. Joins follow
 that order. Number order-sensitive joins explicitly, especially when a
 `right` or `full` join could bring back rows excluded by a previous join.
 
-A non-DataFrame return raises `InvalidReturnValueError`, missing key columns
-raise `ValueError`, and duplicate keys raise `DuplicatedError` when uniqueness
-validation is enabled. Non-fixed `Root`/`Input` fields must still be
+A non-DataFrame return raises `InvalidReturnValueError` and missing key columns
+raise `ValueError`. Non-fixed `Root`/`Input` fields must still be
 supplied even if used only by an optional method. For an optional runtime
 lookup, leave it undeclared and supply it when available.
 
 `polars_optional_table` from `pytred.decorators.polars` is
 `polars_table` with `is_optional=True` preset. Existing code may also use
-`table(engine="polars", order=..., ...)` from `pytred.decorators`: it defaults
-`is_validate_unique` to **False** and does not expose `is_optional` or `metadata`.
+`table(engine="polars", order=..., ...)` from `pytred.decorators`, which
+does not expose `is_optional` or `metadata`.
 Use `polars_table` for the full set of options.
 
 With pytred 1.2.0+, annotate the parameters and return types of table methods
 and input hooks. The decorators preserve these signatures so type checkers
 can catch incorrect arguments on direct calls.
+
+## Output uniqueness
+
+In pytred 1.3.0+, repeated join keys are allowed. Import `validate_unique`
+from `pytred.decorators` and add `@validate_unique("id", "day")` to reject
+duplicate output combinations with `DuplicatedError`.
+Choose columns independently of the join, including on intermediate tables.
+Place it above the table decorator to check the result after any Pandera
+return conversion, or below it to check the original output before conversion.
+Each check runs once, including on direct calls.
+
+For 1.2.0, `is_validate_unique` checks join keys and defaults to `True` on
+`polars_table` and `False` on `table`. When upgrading, remove this argument and
+add `@validate_unique` with the join columns wherever the check was enabled.
 
 ## Fixed tables
 
@@ -87,7 +99,8 @@ Import `validate_raw_inputs` and `prepare_input` from
 1. Register inputs and check required declarations.
 2. Run all `@validate_raw_inputs` methods on raw inputs.
 3. Run `@prepare_input("target")` methods on raw inputs, then register their replacements together.
-4. Run table methods, join tables, call `post_step(df)`, and apply the output filter.
+4. Validate prepared inputs annotated with [Pandera](usage-guide.md#pandera-schemas) models.
+5. Run table methods, join tables, call `post_step(df)`, and apply the output filter.
 
 Validator parameters name raw inputs. Return `None` on success; raise an
 exception to stop execution. A prepare hook also names its raw dependencies

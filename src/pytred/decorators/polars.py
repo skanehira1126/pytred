@@ -1,22 +1,32 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Sequence
 from functools import partial
 from functools import wraps
+import inspect
 from logging import getLogger
 from typing import ParamSpec
+from typing import TypeVar
 from typing import overload
 
+from pandera.errors import SchemaError
+from pandera.errors import SchemaErrors
+import pandera.polars as pa
 import polars as pl
 
+from pytred._schema import frame_schema
+from pytred._schema import method_annotations
 from pytred._types import PolarsJoinMethod
 from pytred._types import validate_polars_join
 from pytred.exceptions import DuplicatedError
 from pytred.exceptions import InvalidReturnValueError
+from pytred.exceptions import SchemaValidationError
 from pytred.metadata import TableMetadata
 
 
 P = ParamSpec("P")
+Frame = TypeVar("Frame", bound=pl.DataFrame)
 
 
 logger = getLogger(__name__)
@@ -41,23 +51,31 @@ def _validate_signature(keys: tuple[str, ...], join: PolarsJoinMethod | None):
 
 
 def _set_table_metadata_to_function(
-    wrapper,
+    wrapper: Callable[P, Frame],
     order: int | None,
     join: PolarsJoinMethod | None,
     keys: tuple[str, ...],
     is_optional: bool,
+    annotations: dict[str, object],
     metadata: TableMetadata | None = None,
-):
-    wrapper.__pytred_meta__ = {
+) -> None:
+    """Attach the table declaration to ``wrapper`` for DataHub to inspect.
+
+    An ``order`` of ``None`` requests automatic ordering. The ``join`` strategy
+    and ``keys`` describe how to join the result to the root. ``is_optional``
+    allows the step to be skipped when a dependency is unavailable.
+    ``annotations`` holds the resolved Pandera types for inspection, and
+    ``metadata`` describes the output table.
+    """
+    vars(wrapper)["__pytred_meta__"] = {
         "meta_type": "table",
         "table_process_order": order,
         "join": join,
         "keys": None if (len(keys) == 0 or keys[0] is None) else keys,
         "is_optional": is_optional,
+        "annotations": annotations,
         "metadata": metadata,
     }
-
-    return wrapper
 
 
 def _set_prepare_metadata_to_function(
@@ -79,38 +97,129 @@ def _set_validate_metadata_to_function(wrapper):
     return wrapper
 
 
+def validate_table_keys(df: pl.DataFrame, keys: Sequence[str], name: str) -> None:
+    """Check the return type and required columns of a table result.
+
+    Return ``None`` on success, leaving the frame unchanged.
+
+    Parameters
+    ----------
+    df : pl.DataFrame
+        Value returned by the decorated function.
+    keys : Sequence[str]
+        Required column names. Pass an empty sequence to check only the
+        return type. Repeated key values are allowed.
+    name : str
+        Function name to report for an invalid return type.
+
+    Raises
+    ------
+    InvalidReturnValueError
+        The function returned something other than a Polars DataFrame.
+    ValueError
+        At least one required column is absent.
+    """
+    if not isinstance(df, pl.DataFrame):
+        raise InvalidReturnValueError(f"{name} must return a Polars DataFrame, got {type(df)}.")
+    if keys and not set(keys).issubset(df.columns):
+        raise ValueError(
+            f"Expected keys not found in DataFrame columns: expected {keys}, found {df.columns}."
+        )
+
+
+def validate_unique(
+    key: str, *other_keys: str
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
+    """Require unique key combinations in the returned DataFrame.
+
+    Place ``@validate_unique("id")`` above the table decorator to check the
+    result after any Pandera return conversion, or below it to check the
+    method's original output. Each decorator checks its keys once, including
+    on direct calls. Use ``@validate_unique("id", "day")`` for a composite key.
+
+    Parameters
+    ----------
+    key : str
+        First output column to check.
+    other_keys : str
+        Additional columns that form a composite key with the first.
+
+    Returns
+    -------
+    Callable
+        A decorator that preserves the method signature and returns its frame unchanged.
+
+    Raises
+    ------
+    TypeError
+        A column name is not a string.
+    InvalidReturnValueError
+        The method returned something other than a Polars DataFrame.
+    ValueError
+        A specified column is missing from the returned DataFrame.
+    DuplicatedError
+        More than one output row has the same key.
+    """
+    keys = (key, *other_keys)
+    if not all(isinstance(column, str) for column in keys):
+        raise TypeError("Use @validate_unique with output column names.")
+
+    def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
+        """Check the output of ``func`` and record the keys for table inspection."""
+
+        @wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+            """Forward ``args`` and ``kwargs`` and return the frame if its keys are unique."""
+            frame = func(*args, **kwargs)
+            validate_table_keys(frame, keys, func.__name__)
+            if frame.n_unique(subset=keys) != frame.height:
+                raise DuplicatedError(
+                    f"There are duplicate values based on the specified keys {keys} "
+                    f"returned by {func.__name__}."
+                )
+            return frame
+
+        checks = getattr(func, "__pytred_unique_keys__", ())
+        vars(wrapper)["__pytred_unique_keys__"] = (*checks, keys)
+        return wrapper
+
+    return decorator
+
+
 @overload
 def polars_table(
     order: int,
     *keys: str,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
 
 
 @overload
 def polars_table(
     *keys: str,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]: ...
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]: ...
 
 
 def polars_table(
     *keys,
     order: int | None = None,
     join: PolarsJoinMethod | None = None,
-    is_validate_unique: bool = True,
     is_optional: bool = False,
     metadata: TableMetadata | None = None,
-) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
+) -> Callable[[Callable[P, Frame]], Callable[P, Frame]]:
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
+    All annotations must resolve when the decorator runs. Define models
+    at module scope before the decorated function or its enclosing class.
+    Pandera's ``check_types`` validates each ``DataFrame[Model]`` argument and
+    return value independently on direct calls and pipeline runs. Use
+    ``pl.DataFrame`` or omit the annotation to skip a particular check.
 
     Parameters
     ----------
@@ -120,12 +229,12 @@ def polars_table(
         Use `@polars_table()` or `@polars_table("id", join="left")` to omit it.
     keys : str
         Join column names returned by the method. Omit keys for `join=None`
-        and `join="cross"`; other joins require at least one key.
+        and `join="cross"`. Other joins require at least one key. Repeated
+        keys are allowed. Place `@validate_unique("id")` above this decorator
+        to check the converted result or below it to check the original output.
     join : PolarsJoinMethod or None, optional
         Join strategy for adding the result to the root. `None` keeps it as an
         intermediate table. Use `"full"` for a full outer join.
-    is_validate_unique : bool, default True
-        Check that the returned join keys uniquely identify rows.
     is_optional : bool, default False
         Skip this step if a dependency is missing or was skipped. Declared
         `Input` tables are still required on every run.
@@ -139,9 +248,17 @@ def polars_table(
 
     Raises
     ------
+    TypeError
+        The keyword `order` was supplied together with positional keys, a
+        type reference could not be resolved, or a Pandera model was invalid.
     ValueError
         The order is not a non-negative integer, the join strategy is unknown,
-        or the keys are incompatible with the join strategy.
+        the keys are incompatible with the join strategy, or the returned
+        frame lacks a join column after any Pandera conversion.
+    InvalidReturnValueError
+        The decorated method did not return a Polars DataFrame.
+    SchemaValidationError
+        Pandera rejected a method argument or the return value.
     """
     if order is not None:
         if keys:
@@ -153,51 +270,18 @@ def polars_table(
         order, keys = _polars_auto_table(*keys)
     _validate_signature(keys, join)
 
-    def decorator(func: Callable[P, pl.DataFrame]) -> Callable[P, pl.DataFrame]:
-        """
-        Wraps a data processing function, injecting additional logic to enforce metadata
-        specifications such as join method and key uniqueness validation.
-
-        Parameters
-        ----------
-        func : Callable[..., pl.DataFrame]
-            The data processing function to be decorated. This function must return
-            a polars.DataFrame.
-
-        Returns
-        -------
-        Callable[..., pl.DataFrame]
-            A wrapped version of the input function that, when called, performs additional checks
-            and operations based on the metadata specified in the decorator.
-
-        Raises
-        ------
-        InvalidReturnValueError
-            If the decorated function does not return a polars.DataFrame
-        DuplicatedError
-            If key uniqueness validation fails.
-        """
+    def decorator(func: Callable[P, Frame]) -> Callable[P, Frame]:
+        """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
-        @wraps(func)
-        def _wrapper(*args: P.args, **kwargs: P.kwargs) -> pl.DataFrame:
-            df = func(*args, **kwargs)
-            if not isinstance(df, pl.DataFrame):
-                raise InvalidReturnValueError(
-                    f"{func.__name__} must be return polars.DataFrame, not {type(df)}."
-                )
-            if keys:
-                if not set(keys).issubset(set(df.columns)):
-                    raise ValueError(
-                        f"Expected keys not found in DataFrame columns: expected {keys}, "
-                        f"found {df.columns}."
-                    )
+        annotations = method_annotations(func)
+        checked = _checked_table(func, annotations)
 
-                if is_validate_unique and len(df.unique(subset=keys)) != len(df):
-                    raise DuplicatedError(
-                        f"There are duplicate values based on the specified keys {keys} "
-                        f"returned by {func.__name__}."
-                    )
+        @wraps(func)
+        def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+            """Return the result for ``args`` and ``kwargs`` after conversion and key checks."""
+            df = checked(*args, **kwargs)
+            validate_table_keys(df, keys, func.__name__)
             return df
 
         _set_table_metadata_to_function(
@@ -206,6 +290,7 @@ def polars_table(
             join=join,
             keys=keys,
             is_optional=is_optional,
+            annotations=annotations,
             metadata=metadata,
         )
 
@@ -215,6 +300,72 @@ def polars_table(
 
 
 polars_optional_table = partial(polars_table, is_optional=True)
+
+
+def _checked_table(func: Callable[P, Frame], annotations: dict[str, object]) -> Callable[P, Frame]:
+    """Return ``func`` with Pandera checks for its resolved frame ``annotations``."""
+    if not annotations:
+        return func
+
+    @wraps(func)
+    def produce(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Call ``func`` with checked ``args`` and ``kwargs`` and require a Polars result."""
+        try:
+            frame = func(*args, **kwargs)
+        except (SchemaError, SchemaErrors) as error:
+            raise SchemaValidationError(
+                f"Pandera validation failed inside {func.__qualname__}: {error}"
+            ) from error
+        validate_table_keys(frame, (), func.__name__)
+        return frame
+
+    checked: Callable[P, Frame] = produce
+    for name, hint in reversed(annotations.items()):
+        checked = _check_annotation(checked, name, hint)
+
+    signature = inspect.signature(func)
+    if all(p.default is p.empty for p in signature.parameters.values() if p.name in annotations):
+        return checked
+
+    @wraps(func)
+    def with_defaults(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Supply values omitted from ``args`` and ``kwargs`` and return the checked result."""
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return checked(*bound.args, **bound.kwargs)
+
+    return with_defaults
+
+
+def _check_annotation(
+    method: Callable[P, Frame], name: str, annotation: object
+) -> Callable[P, Frame]:
+    """Return a Pandera wrapper for the resolved ``annotation`` on ``method``.
+
+    Give check_types one parameter or the return value at a time because
+    Pandera's SchemaError does not name the argument that failed.
+    """
+    model = frame_schema(annotation)
+    assert model is not None
+    location = "return value" if name == "return" else f"argument {name!r}"
+    table = method.__qualname__.split("<locals>.")[-1]
+
+    # Give Pandera a resolved annotation without changing the method's signature.
+    target = partial(method)
+    target.__annotations__ = {name: annotation}
+    checked = pa.check_types(target)
+
+    @wraps(method)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
+        """Return the checked frame for ``args`` and ``kwargs`` or identify the failed check."""
+        try:
+            return checked(*args, **kwargs)
+        except (SchemaError, SchemaErrors) as error:
+            raise SchemaValidationError(
+                f"{table} {location} failed {model.__name__} validation: {error}"
+            ) from error
+
+    return wrapper
 
 
 def prepare_input(

@@ -10,6 +10,7 @@ from pytred._types import check_polars_join_keys as check_polars_join_keys
 from pytred._types import validate_polars_join
 from pytred.decorators.fixed import fixed_table as fixed_table
 from pytred.decorators.polars import polars_table
+from pytred.decorators.polars import validate_unique as validate_unique
 
 
 P = ParamSpec("P")
@@ -20,7 +21,6 @@ def table(
     order: int,
     *keys: str,
     join: str | None = None,
-    is_validate_unique: bool = False,
 ) -> Callable[[Callable[P, pl.DataFrame]], Callable[P, pl.DataFrame]]:
     """Create a table decorator for the selected backend.
 
@@ -37,13 +37,15 @@ def table(
     join : str, optional
         The type of join to use when combining data tables.
         If None, it implies that no join is applied.
-    is_validate_unique : bool, default False
-        Whether to validate the uniqueness of the specified keys. If True, checks for
-        duplicate entries based on the keys.
+
+    Returns
+    -------
+    Callable
+        A table decorator that allows repeated keys. Place `@validate_unique("id")`
+        above this decorator to check the converted result or below it to
+        check the method's original output.
     """
 
     if engine != "polars":
         raise ValueError("engine must be 'polars only'.")
-    return polars_table(
-        order, *keys, join=validate_polars_join(join), is_validate_unique=is_validate_unique
-    )
+    return polars_table(order, *keys, join=validate_polars_join(join))

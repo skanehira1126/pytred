@@ -10,7 +10,7 @@ jobs:
     name: Python ${{ matrix.python-version }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.platform }}
     env:
-      USING_COVERAGE: "3.11"
+      USING_COVERAGE: "3.11,3.14"
 
     strategy:
       matrix:

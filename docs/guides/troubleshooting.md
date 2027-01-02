@@ -24,10 +24,11 @@ use a processing method or a positional `DataNode` to join them.
 
 ## A join fails or changes the row count
 
-Return every join key from the step and check key types on both sides. Key
-uniqueness is validated by default. If you disable that check, duplicate keys
-can multiply rows. A left join preserves unmatched root rows with null values
-on the right; an inner join removes unmatched rows.
+Return every join key from the step and check key types on both sides.
+Duplicate keys can multiply rows. In pytred 1.3.0+, use
+[`@validate_unique("id")`](pipelines.md#check-output-uniqueness) on a method
+that should produce just one row per ID. A left join preserves unmatched
+root rows with null values on the right. An inner join removes unmatched rows.
 
 For full outer joins use `join="full"`. Check that your installed Polars version
 supports the selected strategy; see [join requirements](pipelines.md#choose-joins-and-output-rows).

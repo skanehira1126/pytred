@@ -18,6 +18,7 @@ Read only the relevant guidance below. Section names refer to the bundled [usage
 | Configure table decorators, optional steps, or key validation | [Decorators: Table methods](references/decorators.md#table-methods) |
 | Load a root or lookup table in the hub, or reuse it across runs | [Fixed tables](references/decorators.md#fixed-tables) |
 | Validate or prepare raw inputs | [Decorators: Validate and prepare inputs](references/decorators.md#validate-and-prepare-inputs) |
+| Type tables or validate with Pandera | [Pandera schemas](references/usage-guide.md#pandera-schemas) |
 | Join already computed tables | Core Model; Compose Existing Tables with DataNode |
 | Explain missing columns, skipped steps, or errors from `DataHub.get()` | Core Model and [Inspect and Debug](references/usage-guide.md#inspect-and-debug) |
 | Explain post_step or output filters | Core Model |

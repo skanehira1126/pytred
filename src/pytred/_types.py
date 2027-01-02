@@ -10,7 +10,9 @@ from pydantic import BaseModel
 from pytred.metadata import TableMetadata
 
 
-META_KEYS = Literal["table_process_order", "join", "keys", "is_optional", "metadata"]
+META_KEYS = Literal[
+    "table_process_order", "join", "keys", "is_optional", "metadata", "annotations"
+]
 
 PolarsJoinMethod = Literal["inner", "left", "right", "full", "semi", "anti", "cross"]
 

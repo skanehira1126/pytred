@@ -95,6 +95,8 @@ assert result.rows() == [(7, 1, 9, 3.0)]
 To omit every number, change `clean` to `@polars_table()` and `features` to
 `@polars_table("race_id", "boat_no", join="left")`. The same dependencies
 give the same result. The first string is part of the join key.
+To specify the columns these methods need and return, see
+[Type and validate tables](schemas.md).
 
 Omitting even one number, including in a parent, resolves the entire pipeline
 at class definition. Smaller numbers precede larger ones within each class.
@@ -178,18 +180,56 @@ taking only `self` can load it during processing.
 ## Choose joins and output rows
 
 Set `join="left"` to keep root rows, or choose another supported Polars join
-strategy. Return all declared join keys from the method. Keys are checked for
-uniqueness by default; decide whether repeated keys are intentional before
-setting `is_validate_unique=False`.
+strategy. The method must return all declared join columns. Repeated keys
+can multiply rows in the joined result.
 
-Use `join="full"` for a full outer join. Polars must support the strategy you
-select: `full` requires Polars 0.20.29 or later, and `right` requires 1.1.0 or later.
+Use `join="full"` for a full outer join.
 Omit keys for `join=None` and `join="cross"`.
 
 To filter the final result, pass `filter=pl.col("total").is_not_null()` to
 `execute(...)`. This runs after all joins and `post_step()`. Override
 [`post_step`](../api_reference/data_hub.md) when you need a final transformation
 of the joined DataFrame.
+
+### Check output uniqueness
+
+In pytred 1.3.0+, add `@validate_unique` to check a method's **returned table**.
+Choose the columns that identify one output row, independently of the join.
+Here each customer can have multiple days, but only one total per day.
+
+```python
+import polars as pl
+
+from pytred.decorators import polars_table, validate_unique
+
+
+@validate_unique("id", "day")
+@polars_table("id", join="left")
+def daily_totals(orders: pl.DataFrame) -> pl.DataFrame:
+    return orders.group_by("id", "day").agg(total=pl.col("amount").sum())
+
+
+orders = pl.DataFrame({"id": [1, 1, 1], "day": [1, 1, 2], "amount": [2, 3, 7]})
+assert daily_totals(orders).sort("day").rows() == [(1, 1, 5), (1, 2, 7)]
+```
+
+Each `@validate_unique` checks its keys once. Its position determines which
+output it sees, both during `execute()` and on direct calls.
+
+| Position relative to the table decorator | Output checked |
+| --- | --- |
+| Above | The result after [Pandera conversion](schemas.md#when-validation-runs) and join column checks |
+| Below | The method's original return value before conversion and join column checks |
+
+To require two columns to be unique individually, stack one `@validate_unique`
+per column. A missing column raises `ValueError` and
+a repeated combination raises `DuplicatedError`. Inputs and the final joined
+result are outside the scope of this check.
+
+**Migrating from 1.2.0** — Remove `is_validate_unique` from table decorators.
+To preserve the previous default for `@polars_table` and `@polars_optional_table`,
+add `@validate_unique` with the join columns. Do the same for `@table` if you
+previously passed `True`. If you allowed duplicates, simply remove the argument.
 
 ## Join a precomputed table
 
