@@ -4,6 +4,7 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from functools import partial
 from functools import wraps
+import inspect
 from logging import getLogger
 from typing import ParamSpec
 from typing import TypeVar
@@ -16,7 +17,6 @@ import polars as pl
 
 from pytred._schema import frame_schema
 from pytred._schema import method_annotations
-from pytred._schema import method_signature
 from pytred._types import PolarsJoinMethod
 from pytred._types import validate_polars_join
 from pytred.exceptions import DuplicatedError
@@ -56,13 +56,15 @@ def _set_table_metadata_to_function(
     join: PolarsJoinMethod | None,
     keys: tuple[str, ...],
     is_optional: bool,
+    annotations: dict[str, object],
     metadata: TableMetadata | None = None,
 ) -> None:
     """Attach the table declaration to ``wrapper`` for DataHub to inspect.
 
     An ``order`` of ``None`` requests automatic ordering. The ``join`` strategy
     and ``keys`` describe how to join the result to the root. ``is_optional``
-    allows the step to be skipped when a dependency is unavailable, and
+    allows the step to be skipped when a dependency is unavailable.
+    ``annotations`` holds the resolved Pandera types for inspection, and
     ``metadata`` describes the output table.
     """
     vars(wrapper)["__pytred_meta__"] = {
@@ -71,6 +73,7 @@ def _set_table_metadata_to_function(
         "join": join,
         "keys": None if (len(keys) == 0 or keys[0] is None) else keys,
         "is_optional": is_optional,
+        "annotations": annotations,
         "metadata": metadata,
     }
 
@@ -212,6 +215,8 @@ def polars_table(
     """Turn a method returning a Polars DataFrame into a pipeline step.
 
     Method parameter names identify input tables or earlier step results.
+    All annotations must resolve when the decorator runs. Define models
+    at module scope before the decorated function or its enclosing class.
     Pandera's ``check_types`` validates each ``DataFrame[Model]`` argument and
     return value independently on direct calls and pipeline runs. Use
     ``pl.DataFrame`` or omit the annotation to skip a particular check.
@@ -244,7 +249,8 @@ def polars_table(
     Raises
     ------
     TypeError
-        The keyword `order` was supplied together with positional keys.
+        The keyword `order` was supplied together with positional keys, a
+        type reference could not be resolved, or a Pandera model was invalid.
     ValueError
         The order is not a non-negative integer, the join strategy is unknown,
         the keys are incompatible with the join strategy, or the returned
@@ -268,14 +274,12 @@ def polars_table(
         """Wrap ``func`` as a table method that checks its return type and join columns."""
         logger.info(f"set table by {func.__name__}. keys: {keys}, join: {join}, order: {order}.")
 
-        checked: Callable[P, Frame] | None = None
+        annotations = method_annotations(func)
+        checked = _checked_table(func, annotations)
 
         @wraps(func)
         def _wrapper(*args: P.args, **kwargs: P.kwargs) -> Frame:
             """Return the result for ``args`` and ``kwargs`` after conversion and key checks."""
-            nonlocal checked
-            if checked is None:
-                checked = _checked_table(func, method_annotations(_wrapper))
             df = checked(*args, **kwargs)
             validate_table_keys(df, keys, func.__name__)
             return df
@@ -286,6 +290,7 @@ def polars_table(
             join=join,
             keys=keys,
             is_optional=is_optional,
+            annotations=annotations,
             metadata=metadata,
         )
 
@@ -318,7 +323,7 @@ def _checked_table(func: Callable[P, Frame], annotations: dict[str, object]) -> 
     for name, hint in reversed(annotations.items()):
         checked = _check_annotation(checked, name, hint)
 
-    signature = method_signature(func)
+    signature = inspect.signature(func)
     if all(p.default is p.empty for p in signature.parameters.values() if p.name in annotations):
         return checked
 

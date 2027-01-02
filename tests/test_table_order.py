@@ -18,21 +18,23 @@ from pytred.helpers.visualize import collect_dataflow_elements
 from .fixtures.data_hub import RowsHub
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="Native deferred annotations")
-def test_self_annotation_before_class_name_is_bound():
-    """Resolve dependencies while the new hub's name is still a deferred annotation."""
+def test_self_annotation_before_class_name_is_bound() -> None:
+    """Catch an unresolved self annotation even though self is excluded from dependencies."""
+    if sys.version_info < (3, 14):
+        # Eager evaluation fails before Python calls the decorator.
+        expected = pytest.raises(NameError, match="Hub")
+    else:
+        expected = pytest.raises(TypeError, match=r"Hub\.result.*Hub")
 
-    class Hub(RowsHub):
-        """Refer to the enclosing class in a method that needs automatic ordering."""
+    with expected:
 
-        @polars_table()
-        def result(self: Hub, rows: pl.DataFrame) -> pl.DataFrame:
-            """Return rows, the only table dependency in this signature."""
-            return rows
+        class Hub(RowsHub):
+            """Refer to the enclosing class before the name is bound."""
 
-    hub = Hub()
-    hub.execute(rows=pl.DataFrame({"id": [1]}))
-    assert hub.get("result").table.item() == 1
+            @polars_table()
+            def result(self: Hub, rows: pl.DataFrame) -> pl.DataFrame:  # noqa: F821
+                """Return rows, the only table dependency in this signature."""
+                return rows
 
 
 def test_numbered_steps_keep_ties_gaps_and_parent_offset():

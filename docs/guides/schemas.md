@@ -76,10 +76,43 @@ assert hub.execute(entries=entries, racers=racers).rows() == [(7, 1, 9, 3.0)]
 assert hub.get("racer_stats").table.rows() == [(9, 3.0)]
 ```
 
-`get_schema()` reads the class definition without loading inputs, including
-fixed tables. Define models at module scope so deferred annotations can
-resolve them when the hub class is defined. `cast` tells the type checker
-which model a Polars operation returns. It performs no conversion or checks.
+`get_schema()` reads the resolved annotations without loading inputs, including
+fixed tables. `cast` tells the type checker which model a Polars operation
+returns. It performs no conversion or checks.
+
+## Define models before decorating tables
+
+`@polars_table` resolves the function's annotations and builds its checks once,
+when the decorator runs. This applies to standalone functions and hub methods,
+including modules that use `from __future__ import annotations`. The checks
+run on every call.
+
+Inside `class MyHub`, the name `MyHub` is still unbound. A method that uses
+`DataFrame[MyHub.UserSchema]` or `self: MyHub` can therefore fail during
+definition. Move `UserSchema` out of the class, define it before the hub,
+and leave `self` unannotated. The example uses the imports above.
+
+```python
+class UserSchema(pa.DataFrameModel):
+    user_id: int
+
+
+class MyHub(DataHub):
+    rows: Annotated[pl.DataFrame, Root(metadata=None)]
+
+    @polars_table()
+    def users(self, rows: DataFrame[UserSchema]) -> DataFrame[UserSchema]:
+        return rows
+
+
+assert MyHub.get_schema("users") is UserSchema
+```
+
+A class-local model works if Python can resolve it when the decorator runs.
+Quoting a name does not defer resolution until the first call. An unresolved
+reference raises `TypeError` naming the function and the missing reference.
+On Python 3.11–3.13 without the future import, an unquoted name may raise
+`NameError` before Python calls the decorator.
 
 ## When validation runs
 

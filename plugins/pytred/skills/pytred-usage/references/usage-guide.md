@@ -160,7 +160,11 @@ input nodes in the viewer use the class declarations. See the [CLI guide](cli-gu
 
 pytred 1.3.0+ includes Pandera. Use `pl.DataFrame` for untyped tables.
 For typed inputs, method arguments and return values, use the Polars
-`DataFrame` from Pandera. Define models at module scope for deferred annotations.
+`DataFrame` from Pandera. Define models at module scope before the hub or
+standalone function. `@polars_table` resolves annotations when it decorates
+the function, even with `from __future__ import annotations`. Inside `MyHub`,
+use the module-level `DataFrame[UserSchema]` and leave `self` unannotated
+to avoid referring to `MyHub` before its name is bound.
 
 ```python
 from typing import Annotated

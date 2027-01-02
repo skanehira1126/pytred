@@ -2,17 +2,12 @@
 
 from collections.abc import Callable
 import inspect
-import sys
 from typing import get_args
 from typing import get_origin
 from typing import get_type_hints
 
 from pandera.polars import DataFrameModel
 from pandera.typing.polars import DataFrame
-
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 
 Schema = type[DataFrameModel]
@@ -33,27 +28,18 @@ def frame_schema(annotation: object) -> Schema | None:
     return model
 
 
-def method_signature(method: Callable) -> inspect.Signature:
-    """Return the signature of ``method`` even if its class name is still a forward reference."""
-    if sys.version_info >= (3, 14):
-        return inspect.signature(method, annotation_format=Format.FORWARDREF)
-    return inspect.signature(method)
+def method_annotations(method: Callable) -> dict[str, object]:
+    """Resolve the original ``method`` at decoration time and return its Pandera annotations.
 
-
-def method_annotations(method: Callable, owner: type | None = None) -> dict[str, object]:
-    """Return the resolved Pandera frame annotations of a decorated ``method``.
-
-    A hub passes the declaring class as ``owner`` so annotations can refer
-    to that class and its nested models before the class name is bound.
-    Standalone functions omit ``owner`` and resolve models on the first call.
+    Keys are parameter names and ``"return"`` for the result. An unresolved
+    name in any annotation raises TypeError before filtering for models.
     """
-    meta = vars(method)["__pytred_meta__"]
-    if "annotations" not in meta:
-        namespace = {**vars(owner), owner.__name__: owner} if owner else None
-        original = inspect.unwrap(method)
-        if sys.version_info >= (3, 14):
-            hints = get_type_hints(original, localns=namespace, format=Format.FORWARDREF)
-        else:
-            hints = get_type_hints(original, localns=namespace)
-        meta["annotations"] = {name: hint for name, hint in hints.items() if frame_schema(hint)}
-    return meta["annotations"]
+    original = inspect.unwrap(method)
+    try:
+        hints = get_type_hints(original)
+    except (NameError, AttributeError) as error:
+        raise TypeError(
+            f"Cannot resolve annotations for {original.__qualname__}: {error}. "
+            "Define referenced models at module scope before the decorated function."
+        ) from error
+    return {name: hint for name, hint in hints.items() if frame_schema(hint)}

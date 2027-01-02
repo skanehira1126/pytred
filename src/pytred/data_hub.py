@@ -21,8 +21,6 @@ import polars as pl
 
 from pytred._schema import Schema
 from pytred._schema import frame_schema
-from pytred._schema import method_annotations
-from pytred._schema import method_signature
 from pytred._types import Input
 from pytred._types import InputDefinition
 from pytred._types import PolarsJoinMethod
@@ -124,8 +122,8 @@ class DataHub:
     ):
         """Collect the pipeline's inputs, table methods and Pandera models.
 
-        Resolve each method's annotations in its declaring class so inherited
-        methods can refer to models defined on a parent hub.
+        Reuse the annotations resolved by each table decorator, including
+        those on methods inherited from a parent hub.
 
         Raises TypeError for multiple DataHub parents, an invalid fixed table
         target or an invalid Pandera model. Raises ValueError for conflicting
@@ -162,8 +160,7 @@ class DataHub:
             dtype = definition["dtype"]
             cls._table_annotations[name] = {"return": dtype} if frame_schema(dtype) else {}
         for name in declared_orders:
-            owner = next(base for base in cls.__mro__ if name in vars(base))
-            cls._table_annotations[name] = method_annotations(getattr(cls, name), owner)
+            cls._table_annotations[name] = get_metadata(getattr(cls, name), "annotations")
 
         # Inherit explicit numbers, never the positions assigned by automatic ordering.
         orders = parent._order_constraints.copy()
@@ -207,7 +204,7 @@ class DataHub:
 
         A leading ``self`` or ``cls`` identifies the receiver and is excluded.
         """
-        names = list(method_signature(getattr(cls, name)).parameters)
+        names = list(inspect.signature(getattr(cls, name)).parameters)
         if names and names[0] in ("self", "cls"):
             return names[1:]
         return names

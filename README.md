@@ -8,6 +8,8 @@ specifies how to join its output to the root table. With pytred 1.3.0+,
 to compute the execution order from dependencies and the remaining numbers.
 Use [Pandera's `DataFrame[Model]`](docs/guides/schemas.md) to validate individual
 inputs, arguments and return values automatically. Use `pl.DataFrame` to skip Pandera.
+Define models at module scope before the hub so `@polars_table` can resolve
+the annotations when it decorates each method.
 
 ## Quick start
 

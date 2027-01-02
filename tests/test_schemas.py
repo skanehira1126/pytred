@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from unittest.mock import patch
 
 from pandera.errors import SchemaError
 import pandera.polars as pa
@@ -14,6 +15,7 @@ from pytred._types import Input
 from pytred._types import Root
 from pytred.data_node import EmptyDataNode
 from pytred.decorators import fixed_table
+from pytred.decorators import polars as table_decorators
 from pytred.decorators import polars_table
 from pytred.decorators import validate_unique
 from pytred.decorators.polars import polars_optional_table
@@ -64,6 +66,95 @@ class Ids(pa.DataFrameModel):
     id: int = pa.Field(coerce=True)
 
 
+class OnlyIds(pa.DataFrameModel):
+    """Keep just the integer ID in the returned frame."""
+
+    id: int
+
+    class Config:
+        """Drop undeclared columns during validation."""
+
+        strict = "filter"
+
+
+class TextIds(pa.DataFrameModel):
+    """Require the producer to preserve IDs as strings."""
+
+    id: str
+
+
+def test_table_checks_are_built_at_decoration_and_run_on_every_call() -> None:
+    """Build each validator once, then check new data on direct and pipeline calls."""
+    with patch.object(
+        table_decorators, "_checked_table", wraps=table_decorators._checked_table
+    ) as build:
+
+        @polars_table()
+        def convert(rows: DataFrame[Ids]) -> pl.DataFrame:
+            """Expose the IDs converted on entry to the standalone function."""
+            return rows
+
+        assert build.call_count == 1
+
+        class Hub(RowsHub):
+            """Check the return model and a separate join key on the same result."""
+
+            @polars_table("code", join="left")
+            def result(self, rows: pl.DataFrame) -> DataFrame[Ids]:
+                """Return rows for ID conversion before the join column check."""
+                return rows
+
+            assert build.call_count == 2
+
+        assert Hub.get_schema("result") is Ids
+        hub = Hub()
+        for value in ("01", "02"):
+            rows = pl.DataFrame({"code": ["A"], "id": [value]})
+            assert convert(rows)["id"].item() == int(value)
+            assert hub.result(rows)["id"].item() == int(value)
+            hub.execute(rows=rows)
+            assert hub.get("result").table["id"].item() == int(value)
+
+        invalid = pl.DataFrame({"code": ["A"], "id": ["bad"]})
+        with pytest.raises(SchemaValidationError, match="convert argument 'rows'"):
+            convert(invalid)
+        with pytest.raises(SchemaValidationError, match="result return value"):
+            hub.result(invalid)
+        with pytest.raises(ValueError, match="code"):
+            hub.execute(rows=pl.DataFrame({"id": ["03"]}))
+        assert build.call_count == 2
+
+
+def test_unresolved_standalone_annotation_fails_during_decoration() -> None:
+    """Report an unknown argument type even if the standalone function is never called."""
+    with pytest.raises(TypeError, match="unresolved.*MissingModel"):
+
+        @polars_table()
+        def unresolved(rows: DataFrame[pa.MissingModel]) -> pl.DataFrame:
+            """Return rows with a model that is unavailable at definition time."""
+            return rows
+
+
+def test_unbound_hub_reference_fails_during_decoration() -> None:
+    """A postponed annotation cannot refer to a hub whose class body is still executing."""
+    with pytest.raises(TypeError, match=r"MyHub\.users.*MyHub"):
+
+        class MyHub(RowsHub):
+            """Use a qualified model name before MyHub is bound."""
+
+            class UserSchema(pa.DataFrameModel):
+                """Declare the ID column on the pending class."""
+
+                id: int
+
+            @polars_table()
+            def users(self, rows: pl.DataFrame) -> DataFrame[MyHub.UserSchema]:
+                """Return rows with a return type that needs the unfinished class."""
+                return rows
+
+            pytest.fail("the decorator must fail before the class body finishes")
+
+
 @pytest.mark.parametrize(
     "producer, consumer", [((0,), (1,)), ((), (1,)), ((), ())], ids=["manual", "mixed", "auto"]
 )
@@ -108,28 +199,28 @@ def test_race_features_and_metadata_across_order_modes(producer, consumer):
         hub.execute(entries=entries, racers=racers.with_columns(score=-1.0))
 
 
-def test_inherited_schema_inspection_needs_no_data_or_instance():
+def test_inherited_schema_inspection_needs_no_data_or_instance() -> None:
     """Read inherited input and method models without instantiating the hub or loading rows."""
 
     class Parent(DataHub):
-        """Declare a fixed root and a method whose self annotation names the parent."""
+        """Declare a fixed root and a method using the same module-level model."""
 
         rows: Annotated[DataFrame[Entry], Root(metadata=TableMetadata(description="Entries"))]
 
         @fixed_table("rows")
-        def load(self):
+        def load(self) -> pl.DataFrame:
             """Fail if schema inspection tries to fetch the fixed root."""
             pytest.fail("must not load fixed tables")
 
         @polars_table()
-        def output(self: Parent, rows: DataFrame[Entry]) -> DataFrame[Entry]:
+        def output(self, rows: DataFrame[Entry]) -> DataFrame[Entry]:
             """Return rows under the same model as the fixed input."""
             return rows
 
     class Child(Parent):
         """Expose the parent's models through the subclass."""
 
-        def __init__(self):
+        def __init__(self) -> None:
             """Fail if inspecting inherited declarations constructs a hub."""
             pytest.fail("must not instantiate the hub")
 
@@ -375,16 +466,6 @@ def test_direct_calls_return_the_filtered_frame_without_registering_it() -> None
     class Hub(RowsHub):
         """Filter method results while leaving the root's columns available."""
 
-        class OnlyIds(pa.DataFrameModel):
-            """Keep just the integer ID in the returned frame."""
-
-            id: int
-
-            class Config:
-                """Drop undeclared columns during validation."""
-
-                strict = "filter"
-
         @polars_table()
         def result(self, rows: pl.DataFrame) -> DataFrame[OnlyIds]:
             """Let the return schema select the output columns."""
@@ -405,11 +486,6 @@ def test_argument_coercion_is_local_and_does_not_replace_producer_result():
 
     class Hub(RowsHub):
         """Apply two different models to the same intermediate frame in one run."""
-
-        class TextIds(pa.DataFrameModel):
-            """Require the producer to preserve IDs as strings."""
-
-            id: str
 
         @polars_table()
         def source(self, rows) -> DataFrame[TextIds]:

@@ -1,7 +1,10 @@
 from functools import partial
 from typing import Annotated
+from typing import ForwardRef
 from typing import Literal
 
+import pandera.polars as pa
+from pandera.typing.polars import DataFrame
 import polars as pl
 from polars.testing import assert_frame_equal
 import pytest
@@ -18,6 +21,36 @@ from pytred.exceptions import DuplicatedError
 from pytred.exceptions import InvalidReturnValueError
 from pytred.helpers.decorator import get_metadata
 from pytred.metadata import TableMetadata
+
+
+def test_unresolved_forward_ref_without_future_annotations() -> None:
+    """Fail at decoration even when Python supplies a ForwardRef inside the frame type."""
+    with pytest.raises(TypeError, match="lookup.*MissingSchema"):
+
+        @polars_table()
+        def lookup(rows: pl.DataFrame) -> DataFrame[ForwardRef("MissingSchema")]:
+            """Return rows with an unresolved model nested in the return type."""
+            return rows
+
+
+def test_resolvable_class_local_model_without_future_annotations() -> None:
+    """Accept a model available in the class body when Python evaluates the annotation."""
+
+    class Hub(DataHub):
+        """Declare the model before the processing method that uses it."""
+
+        class UserSchema(pa.DataFrameModel):
+            """Convert the ID so a successful validation is visible."""
+
+            id: int = pa.Field(coerce=True)
+
+        @polars_table()
+        def users(self, rows: DataFrame[UserSchema]) -> pl.DataFrame:
+            """Return rows after their ID conversion."""
+            return rows
+
+    assert Hub.get_schema("users", argument="rows") is Hub.UserSchema
+    assert Hub().users(pl.DataFrame({"id": ["01"]})).item() == 1
 
 
 @pytest.mark.parametrize("keys, join", [(("id",), "left"), ((), None), ((), "cross")])
